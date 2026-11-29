@@ -6,6 +6,7 @@ import {
   getMaxOnDeviceChars,
   runChunkedOnDevice,
   sanitizeForCloud,
+  ASSISTANT_SYSTEM_PROMPT,
 } from "./ai.js";
 import { decideRoute } from "./router.js";
 import {
@@ -23,12 +24,29 @@ import {
 } from "./quiz.js";
 import { extractText } from "./vision.js";
 import { getStorageInfo, requestPersistentStorage } from "./model-store.js";
+import {
+  BACKUP_SCHEMA,
+  BACKUP_VERSION,
+  countBackupItems,
+  validateBackupPayload,
+} from "./backup.js";
+import {
+  clearAll as clearStoredChats,
+  createChat,
+  deleteChat as deleteStoredChat,
+  listChats,
+  migrateLegacyChats,
+  primeChatSignatures,
+  saveChats,
+  syncChats,
+} from "./chat-store.js";
 
 const NOTES_KEY = "hybridnotes_notes";
 const STATS_KEY = "hybridnotes_stats";
 const TOUR_KEY = "hybridnotes_tour_done";
 const PROFILE_KEY = "hybridnotes_profile";
 const THEME_KEY = "hybridnotes_theme";
+const BACKUP_TIMESTAMP_KEY = "hybridnotes_last_backup_at";
 const themeToggleBtns = document.querySelectorAll(".theme-toggle");
 const themeColorMeta = document.querySelector('meta[name="theme-color"]');
 
@@ -68,7 +86,19 @@ const DEFAULT_STATS = {
   cloudCallsAvoided: 0,
   estimatedTextBytes: 0,
   totalMaskedCount: 0,
+  onDeviceDurationsMs: [],
+  cloudDurationsMs: [],
+  recentRuns: [],
 };
+
+function createEmptyStats() {
+  return {
+    ...DEFAULT_STATS,
+    onDeviceDurationsMs: [],
+    cloudDurationsMs: [],
+    recentRuns: [],
+  };
+}
 
 const TASK_LABELS = {
   auto: "Auto",
@@ -122,16 +152,16 @@ const chatSearchInput = document.getElementById("chat-search-input");
 const studyLoopBtn = document.getElementById("study-loop-btn");
 const studyLoopCountEl = document.getElementById("study-loop-count");
 const newNoteBtn = document.getElementById("new-note-btn");
-const deleteNoteBtn = document.getElementById("delete-note-btn");
 const titleInput = document.getElementById("note-title");
-const renameNoteBtn = document.getElementById("rename-note-btn");
+const privateNoteLock = document.getElementById("private-note-lock");
 const privateToggle = document.getElementById("private-toggle");
 const contentInput = document.getElementById("note-content");
-const charCountEl = document.getElementById("char-count");
 const actionBtns = document.querySelectorAll(".action-btn");
 const translateLangEl = document.getElementById("translate-lang");
 const taskMenuBtn = document.getElementById("task-menu-btn");
 const taskPopover = document.getElementById("task-popover");
+const addMenuBtn = document.getElementById("add-menu-btn");
+const addPopover = document.getElementById("add-popover");
 const selectedTaskChip = document.getElementById("selected-task-chip");
 const modelMenuBtn = document.getElementById("model-menu-btn");
 const modelPopover = document.getElementById("model-popover");
@@ -140,6 +170,9 @@ const modelOptBtns = document.querySelectorAll(".model-opt");
 const runAiBtn = document.getElementById("run-ai-btn");
 const cancelAiBtn = document.getElementById("cancel-ai-btn");
 const runTimerEl = document.getElementById("run-timer");
+const imagePreviewDialog = document.getElementById("image-preview-dialog");
+const imagePreviewImage = document.getElementById("image-preview-image");
+const imagePreviewCloseBtn = document.getElementById("image-preview-close");
 
 const resultsFeed = document.getElementById("results-feed");
 const chatThreadEl = document.getElementById("chat-thread");
@@ -158,6 +191,11 @@ const modalKbSaved = document.getElementById("modal-kb-saved");
 const modalThreshold = document.getElementById("modal-threshold");
 const modalOnDeviceDetail = document.getElementById("modal-ondevice-detail");
 const modalCloudDetail = document.getElementById("modal-cloud-detail");
+const usageMetrics = document.getElementById("usage-metrics");
+const usageDetails = document.getElementById("usage-details");
+const usageRecentRuns = document.getElementById("usage-recent-runs");
+const usageEmptyState = document.getElementById("usage-empty-state");
+const usageRecentRunsBody = document.getElementById("usage-recent-runs-body");
 
 const studyLoopModal = document.getElementById("study-loop-modal");
 const closeStudyLoopBtn = document.getElementById("close-study-loop-btn");
@@ -207,6 +245,19 @@ const profileImportBtn = document.getElementById("profile-import-btn");
 const profileImportInput = document.getElementById("profile-import-input");
 const profileTourBtn = document.getElementById("profile-tour-btn");
 const profileClearBtn = document.getElementById("profile-clear-btn");
+const lastBackupTimeEl = document.getElementById("last-backup-time");
+const backupImportDialog = document.getElementById("backup-import-dialog");
+const backupImportPreview = document.getElementById("backup-import-preview");
+const backupImportError = document.getElementById("backup-import-error");
+const backupImportModeNote = document.getElementById("backup-import-mode-note");
+const backupImportActions = document.getElementById("backup-import-actions");
+const backupImportCloseBtn = document.getElementById("backup-import-close-btn");
+const backupImportMergeBtn = document.getElementById("backup-import-merge-btn");
+const backupImportReplaceBtn = document.getElementById("backup-import-replace-btn");
+const profileClearDialog = document.getElementById("profile-clear-dialog");
+const profileClearExportBtn = document.getElementById("profile-clear-export-btn");
+const profileClearCancelBtn = document.getElementById("profile-clear-cancel-btn");
+const profileClearConfirmBtn = document.getElementById("profile-clear-confirm-btn");
 const sidebarStatsBtn = document.getElementById("sidebar-stats-btn");
 const sidebarProfileBtn = document.getElementById("sidebar-profile-btn");
 const sidebarAvatarInitials = document.getElementById("sidebar-avatar-initials");
@@ -227,8 +278,27 @@ const nanoHelpOk = document.getElementById("nano-help-ok");
 const nanoHelpAutoBtn = document.getElementById("nano-help-auto-btn");
 const nanoHelpSub = document.getElementById("nano-help-sub");
 
-let notes = loadNotes();
-let activeId = notes[0]?.id || null;
+let notes = [];
+let activeId = null;
+try {
+  await requestPersistentStorage();
+} catch (error) {
+  console.warn("Could not request persistent browser storage:", error);
+}
+try {
+  await migrateLegacyChats(NOTES_KEY);
+} catch (error) {
+  console.error("Could not migrate chats from localStorage:", error);
+}
+const storedChats = await listChats();
+primeChatSignatures(storedChats);
+notes = storedChats.map(migrateNote);
+if (notes.length === 0) {
+  const blankChat = createNote();
+  notes = [blankChat];
+  await createChat(blankChat);
+}
+activeId = notes[0]?.id || null;
 let stats = loadStats();
 let profile = loadProfile();
 let maxOnDeviceChars = 1500;
@@ -236,6 +306,8 @@ let selectedTask = "auto";
 let selectedModel = "auto";
 let activeAbortController = null;
 let pendingAttachment = null;
+let imagePreviewReturnFocus = null;
+let previousImagePreviewOverflow = null;
 let slideIndex = 0;
 let carouselPaused = false;
 let studyReviewQueue = [];
@@ -307,7 +379,24 @@ function formatSec(ms) {
 function setPopoverOpen(open) {
   taskPopover.hidden = !open;
   taskMenuBtn.setAttribute("aria-expanded", String(open));
-  if (open && modelPopover) setModelPopoverOpen(false);
+  if (open) {
+    if (modelPopover) setModelPopoverOpen(false);
+    addPopover.hidden = true;
+    addMenuBtn.setAttribute("aria-expanded", "false");
+  }
+}
+
+function setAddPopoverOpen(open) {
+  addPopover.hidden = !open;
+  addMenuBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    taskPopover.hidden = true;
+    taskMenuBtn.setAttribute("aria-expanded", "false");
+    if (modelPopover) {
+      modelPopover.hidden = true;
+      modelMenuBtn.setAttribute("aria-expanded", "false");
+    }
+  }
 }
 
 function setModelPopoverOpen(open) {
@@ -317,6 +406,8 @@ function setModelPopoverOpen(open) {
   if (open) {
     taskPopover.hidden = true;
     taskMenuBtn.setAttribute("aria-expanded", "false");
+    addPopover.hidden = true;
+    addMenuBtn.setAttribute("aria-expanded", "false");
   }
 }
 
@@ -328,7 +419,10 @@ function selectModel(model) {
     btn.setAttribute("aria-checked", String(active));
   });
   if (selectedModelChip) {
-    selectedModelChip.textContent = MODEL_CHIP_LABELS[model] || "Auto";
+    const label = MODEL_CHIP_LABELS[model] || "Auto";
+    selectedModelChip.textContent = label;
+    modelMenuBtn.title = `Model: ${label}`;
+    modelMenuBtn.setAttribute("aria-label", `Choose model (current: ${label})`);
   }
 }
 
@@ -352,6 +446,17 @@ function showView(view, scrollTargetId = null) {
   const isPrivacy = view === "privacy";
   const isSettings = view === "settings";
   const isWorkspace = view === "workspace" || isSettings;
+  const wasWorkspaceView = !workspaceView.hidden;
+
+  if (wasWorkspaceView && view !== "workspace") {
+    removeEmptyChat(activeId);
+  }
+  if (view === "workspace" && notes.length === 0) {
+    const newChat = createNote();
+    notes.push(newChat);
+    activeId = newChat.id;
+    saveNotes();
+  }
 
   document.body.classList.toggle("workspace-active", isWorkspace);
   homeView.hidden = !isHome;
@@ -402,7 +507,15 @@ function isAppOffline() {
 
 function autoResizeEditor() {
   contentInput.style.height = "auto";
-  contentInput.style.height = `${Math.min(contentInput.scrollHeight, 200)}px`;
+  const maxHeight = Number.parseFloat(getComputedStyle(contentInput).maxHeight);
+  contentInput.style.height = `${Math.min(contentInput.scrollHeight, maxHeight)}px`;
+  syncComposerSendButton();
+}
+
+function syncComposerSendButton() {
+  runAiBtn.disabled =
+    Boolean(activeAbortController) ||
+    !(contentInput.value.trim() || (pendingAttachment && !pendingAttachment.displayOnly));
 }
 
 function scrollFeedToBottom() {
@@ -411,43 +524,8 @@ function scrollFeedToBottom() {
 }
 
 function deriveTitle(content) {
-  const lines = String(content || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (!lines.length) return DEFAULT_TITLE;
-
-  // Prefer a meaningful comment or non-import line if code is pasted
-  const commentLine = lines.find((l) => /^(?:\/\/|#|\/\*)\s*[A-Za-z0-9]/.test(l));
-  if (commentLine) {
-    const clean = commentLine.replace(/^(?:\/\/+|#+|\/\*+|\*+)\s*/, "").replace(/\*\/$/, "").trim();
-    if (clean.length >= 3) {
-      return clean.length > 36 ? `${clean.slice(0, 36)}…` : clean;
-    }
-  }
-
-  const funcMatch = content.match(
-    /(?:public|private|protected|static|async|export|function|def|class)\s+(?:[A-Za-z0-9_<>[\]]+\s+)?([A-Za-z_][A-Za-z0-9_]{2,})\s*[({]/
-  );
-  const meaningful = lines.find(
-    (l) => !/^(?:import\s|package\s|#include\s|using\s|from\s+\S+\s+import|[{};]+$)/.test(l)
-  );
-
-  if (funcMatch && lines.some((l) => /^(?:import\s|#include|package\s|def\s|function\s|class\s)/.test(l))) {
-    const name = funcMatch[1];
-    return `Code: ${name}`;
-  }
-
-  const candidate = (meaningful || lines[0])
-    .replace(/^[#*>\-•]+\s*/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  if (!candidate) return DEFAULT_TITLE;
-  if (candidate.length <= 36) return candidate;
-  const cut = candidate.slice(0, 36);
-  const lastSpace = cut.lastIndexOf(" ");
-  return `${lastSpace > 18 ? cut.slice(0, lastSpace) : cut}…`;
+  const candidate = String(content || "").replace(/\s+/g, " ").trim();
+  return candidate ? candidate.slice(0, 40).trimEnd() : DEFAULT_TITLE;
 }
 
 function selectTask(task) {
@@ -465,10 +543,13 @@ function selectTask(task) {
 
 function updateSelectedChip() {
   const base = TASK_LABELS[selectedTask] || "Summarize";
-  selectedTaskChip.textContent =
+  const label =
     selectedTask === "translate"
       ? `Translate (${translateLangEl.value})`
       : base;
+  selectedTaskChip.textContent = label;
+  taskMenuBtn.title = `Task: ${label}`;
+  taskMenuBtn.setAttribute("aria-label", `Choose task (current: ${label})`);
 }
 
 function createNote(initial = {}) {
@@ -494,41 +575,71 @@ function migrateNote(raw) {
       createdAt: raw.updatedAt || Date.now(),
     });
   }
+  const firstUserMessage = messages.find((message) => message.role === "user");
+  const autoTitled =
+    typeof raw.autoTitled === "boolean"
+      ? raw.autoTitled
+      : !raw.title || raw.title === DEFAULT_TITLE;
   return {
     id: raw.id || makeId(),
-    title: raw.title || DEFAULT_TITLE,
+    title:
+      autoTitled && firstUserMessage?.text
+        ? deriveTitle(firstUserMessage.text)
+        : raw.title || DEFAULT_TITLE,
     draft: typeof raw.draft === "string" ? raw.draft : "",
     isPrivate: Boolean(raw.isPrivate),
-    autoTitled: typeof raw.autoTitled === "boolean" ? raw.autoTitled : raw.title === DEFAULT_TITLE,
+    autoTitled: autoTitled && !firstUserMessage?.text,
     messages,
     updatedAt: raw.updatedAt || Date.now(),
   };
 }
 
-function loadNotes() {
-  try {
-    const raw = localStorage.getItem(NOTES_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map(migrateNote);
-      }
-    }
-  } catch {
-    // Ignore malformed localStorage and fall back to starter chat.
+let chatSaveTimer = null;
+let chatSavePromise = null;
+let chatSaveAgain = false;
+
+async function flushChatSave() {
+  if (chatSaveTimer !== null) {
+    clearTimeout(chatSaveTimer);
+    chatSaveTimer = null;
+  }
+  if (chatSavePromise) {
+    chatSaveAgain = true;
+    await chatSavePromise;
+    if (chatSaveAgain) await flushChatSave();
+    return;
   }
 
-  const blankChat = createNote();
-  localStorage.setItem(NOTES_KEY, JSON.stringify([blankChat]));
-  return [blankChat];
+  chatSavePromise = (async () => {
+    try {
+      do {
+        chatSaveAgain = false;
+        const snapshot = notes.map((note) => ({
+          ...note,
+          messages: note.messages.map((message) => ({ ...message })),
+        }));
+        await syncChats(snapshot);
+      } while (chatSaveAgain);
+    } catch (error) {
+      chatSaveAgain = false;
+      console.error("Could not save chats to IndexedDB:", error);
+    }
+  })();
+  try {
+    await chatSavePromise;
+  } finally {
+    chatSavePromise = null;
+    if (chatSaveAgain) await flushChatSave();
+  }
 }
 
-function saveNotes() {
-  try {
-    localStorage.setItem(NOTES_KEY, JSON.stringify(notes));
-  } catch (err) {
-    console.warn("Storage quota reached while saving notes:", err);
-  }
+function saveNotes(delay = 100) {
+  chatSaveAgain = true;
+  if (chatSaveTimer !== null) clearTimeout(chatSaveTimer);
+  chatSaveTimer = setTimeout(() => {
+    chatSaveTimer = null;
+    void flushChatSave();
+  }, delay);
   updateStudyLoopButton();
 }
 
@@ -538,56 +649,94 @@ function loadStats() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
-        return {
-          ...DEFAULT_STATS,
-          ...parsed,
-          estimatedTextBytes: Number.isFinite(parsed.estimatedTextBytes)
-            ? parsed.estimatedTextBytes
-            : Number.isFinite(parsed.bytesSaved)
-              ? parsed.bytesSaved
-              : 0,
-        };
+        return normalizeStats(parsed);
       }
     }
   } catch {
     // Ignore malformed stats.
   }
-  return { ...DEFAULT_STATS };
+  return createEmptyStats();
+}
+
+function normalizeStats(parsed = {}) {
+  return {
+    ...createEmptyStats(),
+    ...parsed,
+    onDeviceDurationsMs: Array.isArray(parsed.onDeviceDurationsMs)
+      ? parsed.onDeviceDurationsMs.filter(Number.isFinite)
+      : [],
+    cloudDurationsMs: Array.isArray(parsed.cloudDurationsMs)
+      ? parsed.cloudDurationsMs.filter(Number.isFinite)
+      : [],
+    recentRuns: Array.isArray(parsed.recentRuns)
+      ? parsed.recentRuns.filter((run) => run && typeof run === "object").slice(-20)
+      : [],
+    estimatedTextBytes: Number.isFinite(parsed.estimatedTextBytes)
+      ? parsed.estimatedTextBytes
+      : Number.isFinite(parsed.bytesSaved)
+        ? parsed.bytesSaved
+        : 0,
+  };
 }
 
 function saveStats() {
   localStorage.setItem(STATS_KEY, JSON.stringify(stats));
 }
 
-function recordStat(source, ms, estimatedTextBytes = 0, maskedCount = 0) {
+function recordStat(source, ms, estimatedTextBytes = 0, maskedCount = 0, run = {}) {
   if (!profile.routingTelemetry) return;
+  const durationMs = Math.max(0, Math.round(ms));
   if (source === "on-device") {
     stats.onDeviceCount += 1;
-    stats.onDeviceTotalMs += ms;
+    stats.onDeviceTotalMs += durationMs;
     stats.cloudCallsAvoided += 1;
     stats.estimatedTextBytes += estimatedTextBytes;
+    stats.onDeviceDurationsMs.push(durationMs);
   } else {
     stats.cloudCount += 1;
-    stats.cloudTotalMs += ms;
+    stats.cloudTotalMs += durationMs;
     stats.totalMaskedCount = (stats.totalMaskedCount || 0) + (maskedCount || 0);
+    stats.cloudDurationsMs.push(durationMs);
   }
+  stats.recentRuns = [
+    ...(stats.recentRuns || []),
+    {
+      createdAt: Date.now(),
+      task: run.task || "Task",
+      route: source === "on-device" ? "On-device" : "Cloud",
+      durationMs,
+      reason: run.reason || "",
+    },
+  ].slice(-20);
   saveStats();
   renderStats();
 }
 
+function getMedian(samples) {
+  if (!Array.isArray(samples) || samples.length === 0) return null;
+  const sorted = samples.filter(Number.isFinite).sort((left, right) => left - right);
+  if (sorted.length === 0) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]
+    : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+}
+
+function formatRunTime(timestamp) {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime())
+    ? "—"
+    : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 function renderStats() {
-  if (profile.routingTelemetry === false) {
-    stats = { ...DEFAULT_STATS };
-  }
+  const telemetryEnabled = profile.routingTelemetry !== false;
+  if (!telemetryEnabled) stats = createEmptyStats();
   const total = stats.onDeviceCount + stats.cloudCount;
   const onPct = total ? Math.round((stats.onDeviceCount / total) * 100) : 0;
   const cloudPct = total ? 100 - onPct : 0;
-  const onAvg = stats.onDeviceCount
-    ? Math.round(stats.onDeviceTotalMs / stats.onDeviceCount)
-    : null;
-  const cloudAvg = stats.cloudCount
-    ? Math.round(stats.cloudTotalMs / stats.cloudCount)
-    : null;
+  const onMedian = getMedian(stats.onDeviceDurationsMs);
+  const cloudMedian = getMedian(stats.cloudDurationsMs);
   const estimatedKb = (stats.estimatedTextBytes / 1024).toFixed(1);
 
   statsSummaryEl.textContent = `${onPct}% on-device · an estimated ${stats.cloudCallsAvoided} cloud calls avoided · ~${estimatedKb} KB text`;
@@ -598,6 +747,14 @@ function renderStats() {
   statCloudMeta.textContent = `${stats.cloudCount} cloud`;
   statOnDeviceBar.style.width = `${onPct}%`;
   statCloudBar.style.width = `${cloudPct}%`;
+  usageMetrics.hidden = !telemetryEnabled;
+  usageDetails.hidden = !telemetryEnabled;
+  usageRecentRuns.hidden = !telemetryEnabled;
+  usageEmptyState.hidden = telemetryEnabled;
+  if (!telemetryEnabled) {
+    usageEmptyState.textContent =
+      "Routing telemetry is off. New runs are not recorded; turn it on in Profile to see usage here.";
+  }
 
   document.querySelectorAll(".hn-route-bar").forEach((bar) => {
     const [onDeviceSegment, cloudSegment] = bar.children;
@@ -613,23 +770,57 @@ function renderStats() {
   });
 
   modalOnDevicePct.textContent = `${onPct}%`;
+  document.getElementById("usage-total-runs").textContent = String(total);
+  document.getElementById("usage-ondevice-median").textContent =
+    onMedian === null ? "—" : formatSec(onMedian);
+  document.getElementById("usage-cloud-median").textContent =
+    cloudMedian === null ? "—" : formatSec(cloudMedian);
   modalAvoided.textContent = String(stats.cloudCallsAvoided);
   modalKbSaved.textContent = `~${estimatedKb} KB`;
   modalThreshold.textContent = `${maxOnDeviceChars} chars`;
-  modalOnDeviceDetail.textContent = `${stats.onDeviceCount} runs · ${onAvg !== null ? `${formatSec(onAvg)} avg` : "—"}`;
-  modalCloudDetail.textContent = `${stats.cloudCount} runs · ${cloudAvg !== null ? `${formatSec(cloudAvg)} avg` : "—"}`;
+  modalOnDeviceDetail.textContent = `${stats.onDeviceCount} runs · ${onMedian !== null ? `${formatSec(onMedian)} median` : "—"}`;
+  modalCloudDetail.textContent = `${stats.cloudCount} runs · ${cloudMedian !== null ? `${formatSec(cloudMedian)} median` : "—"}`;
   const modalMaskedEl = document.getElementById("modal-masked-total");
   const compareOnEl = document.getElementById("compare-ondevice-stats");
   const compareCloudEl = document.getElementById("compare-cloud-stats");
   const maskedTotal = stats.totalMaskedCount || 0;
   if (modalMaskedEl) {
-    modalMaskedEl.textContent = `${maskedTotal} PII ${maskedTotal === 1 ? "identifier" : "identifiers"} masked locally`;
+    modalMaskedEl.textContent = `${maskedTotal} sensitive ${maskedTotal === 1 ? "detail" : "details"} masked`;
   }
   if (compareOnEl) {
-    compareOnEl.textContent = `${stats.onDeviceCount} runs · ${onAvg !== null ? `${formatSec(onAvg)} avg` : "—"}`;
+    compareOnEl.textContent = `${stats.onDeviceCount} runs · ${onMedian !== null ? `${formatSec(onMedian)} median` : "—"}`;
   }
   if (compareCloudEl) {
-    compareCloudEl.textContent = `${stats.cloudCount} runs · ${cloudAvg !== null ? `${formatSec(cloudAvg)} avg` : "—"}`;
+    compareCloudEl.textContent = `${stats.cloudCount} runs · ${cloudMedian !== null ? `${formatSec(cloudMedian)} median` : "—"}`;
+  }
+
+  if (usageRecentRunsBody) {
+    usageRecentRunsBody.replaceChildren();
+    const recentRuns = [...(stats.recentRuns || [])].slice(-20).reverse();
+    if (recentRuns.length === 0) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 5;
+      cell.textContent = "No runs recorded yet.";
+      row.appendChild(cell);
+      usageRecentRunsBody.appendChild(row);
+    } else {
+      for (const run of recentRuns) {
+        const row = document.createElement("tr");
+        for (const value of [
+          formatRunTime(run.createdAt),
+          run.task || "Task",
+          run.route || "—",
+          formatSec(run.durationMs),
+          run.reason || "—",
+        ]) {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          row.appendChild(cell);
+        }
+        usageRecentRunsBody.appendChild(row);
+      }
+    }
   }
 }
 
@@ -757,23 +948,166 @@ function getActiveNote() {
   return notes.find((n) => n.id === activeId) || null;
 }
 
-const TRASH_SVG =
-  '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4.5 6h11M8 6V4.5h4V6M6.5 6l.7 9.5h5.6l.7-9.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+function removeEmptyChat(chatId) {
+  if (!chatId) return false;
+  const chat = notes.find((note) => note.id === chatId);
+  if (!chat || chat.messages.length !== 0) return false;
 
-function deleteNoteById(id) {
-  if (notes.length === 1) {
-    notes[0] = createNote({ isPrivate: profile.defaultPrivate });
-    activeId = notes[0].id;
-  } else {
-    notes = notes.filter((n) => n.id !== id);
-    if (activeId === id || !notes.some((n) => n.id === activeId)) {
-      activeId = notes[0].id;
-    }
-  }
+  notes = notes.filter((note) => note.id !== chatId);
+  if (activeId === chatId) activeId = notes[0]?.id || null;
+  void deleteStoredChat(chatId).catch((error) => {
+    console.error("Could not delete empty chat from IndexedDB:", error);
+  });
   saveNotes();
-  renderAll();
-  renderProfile();
+  return true;
 }
+
+// --- Delete chat, retry, and screen-reader announcements (start) ---
+const TRASH_SVG =
+  '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h12M8 6V4.5A1.5 1.5 0 019.5 3h1A1.5 1.5 0 0112 4.5V6m-6.5 0l.7 9.2a1.5 1.5 0 001.5 1.3h4.6a1.5 1.5 0 001.5-1.3L14.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+let liveRegionEl = null;
+
+function announce(message) {
+  if (!liveRegionEl) {
+    liveRegionEl = document.createElement("div");
+    liveRegionEl.className = "sr-only";
+    liveRegionEl.setAttribute("role", "status");
+    liveRegionEl.setAttribute("aria-live", "polite");
+    document.body.appendChild(liveRegionEl);
+  }
+  liveRegionEl.textContent = "";
+  window.setTimeout(() => {
+    liveRegionEl.textContent = message;
+  }, 50);
+}
+
+let deleteChatDialog = null;
+let deleteChatTarget = null;
+let deleteChatReturnFocus = null;
+
+function ensureDeleteChatDialog() {
+  if (deleteChatDialog) return deleteChatDialog;
+  const dialog = document.createElement("dialog");
+  dialog.className = "settings-dialog";
+  dialog.setAttribute("aria-labelledby", "delete-chat-title");
+  dialog.innerHTML = `
+    <form method="dialog" class="settings-dialog-content">
+      <h2 id="delete-chat-title">Delete this chat?</h2>
+      <p id="delete-chat-text"></p>
+      <div class="settings-dialog-actions">
+        <button type="submit" value="cancel" id="delete-chat-cancel" class="data-button data-button-secondary">Cancel</button>
+        <button type="submit" value="delete" id="delete-chat-confirm" class="data-button data-button-danger">Delete chat</button>
+      </div>
+    </form>`;
+  dialog.addEventListener("close", () => {
+    const chatId = deleteChatTarget;
+    const confirmed = dialog.returnValue === "delete";
+    deleteChatTarget = null;
+    if (confirmed && chatId) {
+      void deleteChatById(chatId);
+    } else if (deleteChatReturnFocus?.isConnected) {
+      deleteChatReturnFocus.focus();
+    }
+  });
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  document.body.appendChild(dialog);
+  deleteChatDialog = dialog;
+  return dialog;
+}
+
+function requestDeleteChat(chatId, returnFocusEl = null) {
+  const chat = notes.find((note) => note.id === chatId);
+  if (!chat) return;
+  if (activeAbortController && chatId === activeId) {
+    window.alert("An answer is still being generated in this chat. Stop it first, then delete the chat.");
+    return;
+  }
+  const dialog = ensureDeleteChatDialog();
+  const count = chat.messages.length;
+  const cards = chat.messages.reduce(
+    (sum, message) => sum + (Array.isArray(message.quizItems) ? message.quizItems.length : 0),
+    0
+  );
+  const cardNote = cards
+    ? ` Its ${cards} Study Loop review ${cards === 1 ? "card" : "cards"} will be removed too.`
+    : "";
+  dialog.querySelector("#delete-chat-text").textContent =
+    `"${chat.title.trim() || DEFAULT_TITLE}" and its ${count} ${count === 1 ? "message" : "messages"} ` +
+    `will be removed from this device.${cardNote} This can't be undone.`;
+  deleteChatTarget = chatId;
+  deleteChatReturnFocus = returnFocusEl;
+  dialog.returnValue = "";
+  dialog.showModal();
+  dialog.querySelector("#delete-chat-cancel").focus();
+}
+
+async function deleteChatById(chatId) {
+  const index = notes.findIndex((note) => note.id === chatId);
+  if (index === -1) return;
+  const wasActive = activeId === chatId;
+  notes.splice(index, 1);
+  if (notes.length === 0) notes.push(createNote({ isPrivate: profile.defaultPrivate }));
+  if (wasActive || !notes.some((note) => note.id === activeId)) activeId = notes[0].id;
+  renderAll();
+  announce("Chat deleted.");
+  await flushChatSave();
+}
+
+function makeRetryButton(label, onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "pill-btn btn-ghost";
+  button.textContent = label;
+  button.disabled = Boolean(activeAbortController);
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function restoreDisplayAttachment(attachment) {
+  if (!attachment?.dataUrl) return;
+  pendingAttachment = {
+    name: attachment.name || "image",
+    dataUrl: attachment.dataUrl,
+    displayOnly: true,
+  };
+  if (attachmentThumbEl) attachmentThumbEl.src = attachment.dataUrl;
+  if (attachmentNameEl) attachmentNameEl.textContent = pendingAttachment.name;
+  if (attachmentPreviewEl) attachmentPreviewEl.hidden = false;
+  if (attachmentPreviewOpenBtn) attachmentPreviewOpenBtn.hidden = false;
+}
+
+// Re-runs the last prompt. With forceCloud it uses Gemini Flash-Lite for this one run only.
+async function retryMessage(assistantMessageId, { forceCloud = false } = {}) {
+  const chat = getActiveNote();
+  if (!chat || activeAbortController) return;
+  const assistantIndex = chat.messages.findIndex((message) => message.id === assistantMessageId);
+  if (assistantIndex < 1 || assistantIndex !== chat.messages.length - 1) return;
+  const userIndex = assistantIndex - 1;
+  const userMessage = chat.messages[userIndex];
+  if (userMessage.role !== "user") return;
+  if (forceCloud && (chat.isPrivate || isAppOffline())) {
+    window.alert("Private or offline chats can't use the cloud.");
+    return;
+  }
+
+  chat.messages.splice(userIndex, 2);
+  contentInput.value = userMessage.text || "";
+  selectTask(userMessage.taskKey || "auto");
+  restoreDisplayAttachment(userMessage.attachment);
+  const previousModel = selectedModel;
+  if (forceCloud) selectModel("flash-lite");
+  saveNotes();
+  renderThread();
+  try {
+    await handleRun();
+  } finally {
+    if (forceCloud) selectModel(previousModel);
+  }
+}
+// --- Delete chat, retry, and screen-reader announcements (end) ---
 
 function renderSidebar() {
   noteListEl.innerHTML = "";
@@ -805,7 +1139,9 @@ function renderSidebar() {
     btn.setAttribute("role", "option");
     btn.setAttribute("aria-selected", String(note.id === activeId));
     btn.addEventListener("click", () => {
+      const previousId = activeId;
       activeId = note.id;
+      if (previousId !== note.id) removeEmptyChat(previousId);
       if (!homeView.hidden) showView("workspace");
       else setDrawerOpen(false);
       renderAll();
@@ -823,38 +1159,19 @@ function renderSidebar() {
       btn.appendChild(lock);
     }
 
-    const rowActions = document.createElement("div");
-    rowActions.className = "note-row-actions";
+    li.appendChild(btn);
 
-    const rowRenameBtn = document.createElement("button");
-    rowRenameBtn.type = "button";
-    rowRenameBtn.className = "note-row-btn";
-    rowRenameBtn.setAttribute("aria-label", "Rename chat");
-    rowRenameBtn.title = "Rename";
-    rowRenameBtn.innerHTML = EDIT_SVG;
-    rowRenameBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      activeId = note.id;
-      if (!homeView.hidden) showView("workspace");
-      else setDrawerOpen(false);
-      renderAll();
-      titleInput.focus();
-      titleInput.select();
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "note-delete-btn";
+    deleteBtn.title = "Delete chat";
+    deleteBtn.setAttribute("aria-label", `Delete chat: ${note.title.trim() || DEFAULT_TITLE}`);
+    deleteBtn.innerHTML = TRASH_SVG;
+    deleteBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      requestDeleteChat(note.id, deleteBtn);
     });
-
-    const rowDeleteBtn = document.createElement("button");
-    rowDeleteBtn.type = "button";
-    rowDeleteBtn.className = "note-row-btn danger";
-    rowDeleteBtn.setAttribute("aria-label", "Delete chat");
-    rowDeleteBtn.title = "Delete";
-    rowDeleteBtn.innerHTML = TRASH_SVG;
-    rowDeleteBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      deleteNoteById(note.id);
-    });
-
-    rowActions.append(rowRenameBtn, rowDeleteBtn);
-    li.append(btn, rowActions);
+    li.appendChild(deleteBtn);
     noteListEl.appendChild(li);
   }
 }
@@ -889,6 +1206,73 @@ function makeCopyBtn(getText) {
   return btn;
 }
 
+function getLocalImageSource(attachment) {
+  const source = attachment?.dataUrl || attachment?.thumbnail || "";
+  return /^data:image\//i.test(source) ? source : "";
+}
+
+function openImagePreview(trigger, source, altText) {
+  if (!imagePreviewDialog || !imagePreviewImage || !source) return;
+
+  imagePreviewReturnFocus = trigger;
+  imagePreviewImage.src = source;
+  imagePreviewImage.alt = altText || "Image preview";
+
+  if (!imagePreviewDialog.open) {
+    previousImagePreviewOverflow = {
+      document: document.documentElement.style.overflow,
+      body: document.body.style.overflow,
+    };
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.overflow = "hidden";
+    imagePreviewDialog.showModal();
+  }
+  imagePreviewCloseBtn.focus();
+}
+
+imagePreviewCloseBtn?.addEventListener("click", () => imagePreviewDialog.close());
+imagePreviewDialog?.addEventListener("click", (event) => {
+  if (event.target === imagePreviewDialog) imagePreviewDialog.close();
+});
+imagePreviewDialog?.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+  const focusable = imagePreviewDialog.querySelectorAll(
+    'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  );
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!first) {
+    event.preventDefault();
+    return;
+  }
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
+imagePreviewDialog?.addEventListener("close", () => {
+  const returnFocus = imagePreviewReturnFocus;
+  const source = imagePreviewImage.getAttribute("src");
+  imagePreviewReturnFocus = null;
+  if (previousImagePreviewOverflow) {
+    document.documentElement.style.overflow = previousImagePreviewOverflow.document;
+    document.body.style.overflow = previousImagePreviewOverflow.body;
+    previousImagePreviewOverflow = null;
+  }
+  if (returnFocus?.isConnected) returnFocus.focus();
+
+  const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 160;
+  window.setTimeout(() => {
+    if (!imagePreviewDialog.open && imagePreviewImage.getAttribute("src") === source) {
+      imagePreviewImage.removeAttribute("src");
+      imagePreviewImage.alt = "";
+    }
+  }, delay);
+});
+
 function renderThread() {
   const chat = getActiveNote();
   chatThreadEl.innerHTML = "";
@@ -902,7 +1286,7 @@ function renderThread() {
     h3.textContent = "What are you studying?";
     const p = document.createElement("p");
     p.textContent =
-      "Write or paste your notes below, then choose a task. Routing depends on the task, your settings, and device availability.";
+      "Paste your notes below, then choose a task.";
     const actions = document.createElement("div");
     actions.className = "chat-empty-actions";
     const quickTasks = [
@@ -966,12 +1350,26 @@ function renderThread() {
       textEl.textContent = msg.text;
 
       bubble.append(meta);
-      if (msg.attachment?.dataUrl) {
+      const imageSource = getLocalImageSource(msg.attachment);
+      if (imageSource) {
+        const previewButton = document.createElement("button");
+        previewButton.type = "button";
+        previewButton.className = "image-preview-trigger message-image-trigger";
+        const imageLabel = msg.attachment.name
+          ? `Open image: ${msg.attachment.name}`
+          : "Open image";
+        previewButton.setAttribute("aria-label", imageLabel);
+        previewButton.title = imageLabel;
+
         const imgEl = document.createElement("img");
         imgEl.className = "msg-attachment-img";
-        imgEl.src = msg.attachment.dataUrl;
-        imgEl.alt = msg.attachment.name || "Attached study image";
-        bubble.appendChild(imgEl);
+        imgEl.src = imageSource;
+        imgEl.alt = "";
+        previewButton.appendChild(imgEl);
+        previewButton.addEventListener("click", () => {
+          openImagePreview(previewButton, imageSource, msg.attachment.name || "Attached study image");
+        });
+        bubble.appendChild(previewButton);
       }
       bubble.append(textEl);
 
@@ -1003,7 +1401,6 @@ function renderThread() {
       editBtn.addEventListener("click", () => {
         contentInput.value = msg.text;
         chat.draft = msg.text;
-        charCountEl.textContent = `${msg.text.trim().length} chars`;
         autoResizeEditor();
         saveNotes();
         contentInput.focus();
@@ -1014,7 +1411,7 @@ function renderThread() {
       chatThreadEl.appendChild(bubble);
     } else {
       const card = document.createElement("article");
-      card.className = "result-card chat-msg-ai glass-panel";
+      card.className = "result-card chat-msg-ai";
 
       const header = document.createElement("div");
       header.className = "result-header";
@@ -1046,6 +1443,14 @@ function renderThread() {
       const reason = document.createElement("p");
       reason.className = "route-reason";
       reason.textContent = msg.reason || "";
+      reason.hidden = Boolean(msg.hideReason);
+      if (msg.accuracyNote) {
+        const accuracy = document.createElement("span");
+        accuracy.className = "accuracy-note";
+        accuracy.textContent = "On-device model · may be less accurate";
+        accuracy.title = "On-device models can be less accurate than cloud models.";
+        badges.appendChild(accuracy);
+      }
 
       if (Array.isArray(msg.quizItems) && msg.quizItems.length > 0) {
         const quizList = document.createElement("div");
@@ -1196,10 +1601,31 @@ function renderThread() {
           card.appendChild(errActions);
         }
       }
+      const isLatestMessage = msg.id === chat.messages[chat.messages.length - 1]?.id;
+      const canRetryCloud = !chat.isPrivate && !isAppOffline();
+      if (isLatestMessage && (msg.badgeText === "Error" || msg.badgeText === "Cancelled")) {
+        let retryRow = card.querySelector(".error-action-row");
+        if (!retryRow) {
+          retryRow = document.createElement("div");
+          retryRow.className = "error-action-row";
+          card.appendChild(retryRow);
+        }
+        retryRow.appendChild(makeRetryButton("Retry", () => retryMessage(msg.id)));
+        if (canRetryCloud) {
+          retryRow.appendChild(
+            makeRetryButton("Retry with cloud", () => retryMessage(msg.id, { forceCloud: true }))
+          );
+        }
+      }
       if (msg.badgeText !== "Running..." && msg.text) {
         const aiActions = document.createElement("div");
         aiActions.className = "msg-hover-actions";
         aiActions.appendChild(makeCopyBtn(() => msg.text));
+        if (isLatestMessage && canRetryCloud && msg.badgeText === "Gemini Nano" && !msg.quizItems?.length) {
+          aiActions.appendChild(
+            makeRetryButton("Retry with cloud", () => retryMessage(msg.id, { forceCloud: true }))
+          );
+        }
         card.appendChild(aiActions);
       }
 
@@ -1214,9 +1640,9 @@ function renderEditor() {
   const note = getActiveNote();
   if (!note) return;
   titleInput.value = note.title;
+  if (privateNoteLock) privateNoteLock.hidden = !note.isPrivate;
   contentInput.value = note.draft || "";
   privateToggle.checked = note.isPrivate;
-  charCountEl.textContent = `${(note.draft || "").trim().length} chars`;
   autoResizeEditor();
   renderThread();
 }
@@ -1450,7 +1876,7 @@ offlineReadinessOpen?.addEventListener("click", async () => {
 offlineReadinessClose?.addEventListener("click", () => offlineReadinessModal?.close());
 
 const HYBRIDNOTES_SELF_CONTEXT =
-  "You are the assistant inside HybridNotes, a private-by-default hybrid AI study notes PWA. HybridNotes routes supported tasks and Private/Offline notes to on-device Chrome Gemini Nano when available, and routes longer or deep tasks to Cloud Gemini 3.5 Flash-Lite after masking common identifiers locally. All chats, stats, and profiles are stored locally in the user's browser (localStorage).";
+  "You are the assistant inside HybridNotes, a private-by-default hybrid AI study notes PWA. HybridNotes routes supported tasks and Private/Offline notes to on-device Chrome Gemini Nano when available, and routes longer or deep tasks to Cloud Gemini 3.5 Flash-Lite after masking common identifiers locally. Chats and messages are stored locally in IndexedDB; stats and profiles are stored in localStorage.";
 
 function inferAutoIntent(text) {
   const t = text.trim().toLowerCase();
@@ -1462,52 +1888,46 @@ function inferAutoIntent(text) {
   return "chat";
 }
 
-function getRecentChatContext(chat, maxChars = 1100) {
-  if (!chat || !Array.isArray(chat.messages) || chat.messages.length === 0) return "";
-  const recent = chat.messages
-    .filter((m) => m.text && m.badgeText !== "Running..." && m.badgeText !== "Error")
-    .slice(-4);
-  if (!recent.length) return "";
-  let out = "";
-  for (const m of recent) {
-    const label = m.role === "user" ? "User" : "Assistant";
-    const snippet = m.text.length > 420 ? `${m.text.slice(0, 420)}…` : m.text;
-    const line = `${label}: ${snippet}\n`;
-    if (out.length + line.length > maxChars) break;
-    out += line;
-  }
-  return out.trim();
+function getChatHistory(chat) {
+  if (!chat || !Array.isArray(chat.messages) || chat.messages.length === 0) return [];
+  return chat.messages
+    .filter(
+      (message) =>
+        message.text &&
+        ["user", "assistant"].includes(message.role) &&
+        !["Running...", "Error", "Blocked"].includes(message.badgeText)
+    )
+    .slice(-8)
+    .map(({ role, text }) => ({ role, text }));
 }
 
-function buildPrompt(task, text, chat = null) {
+function buildPrompt(task, text) {
   const mentionsApp = /hybrid\s*notes|this app|this tool|how do you work/i.test(text);
   const appPrefix = mentionsApp ? `${HYBRIDNOTES_SELF_CONTEXT}\n\n` : "";
-  const history = getRecentChatContext(chat);
-  const historyBlock = history ? `Recent conversation:\n${history}\n\n` : "";
+  const stylePrefix = `${ASSISTANT_SYSTEM_PROMPT}\n\n`;
 
   const effectiveTask = task === "auto" ? inferAutoIntent(text) : task;
 
   if (effectiveTask === "chat") {
-    return `${appPrefix}${historyBlock}You are a helpful, concise study and coding assistant. Answer the user's message, question, doubt, or code explanation directly and clearly (use short bullet points or code blocks when helpful):\n\n${text}`;
+    return `${appPrefix}${stylePrefix}You are a helpful, concise study and coding assistant. Answer the user's message, question, doubt, or code explanation directly and clearly (use short bullet points or code blocks when helpful):\n\n${text}`;
   }
 
   switch (effectiveTask) {
     case "summarize":
-      return `${appPrefix}${historyBlock}Summarize these study notes clearly in 3-4 bullet points:\n\n${text}`;
+      return `${appPrefix}${stylePrefix}Summarize these study notes clearly in 3-4 bullet points:\n\n${text}`;
     case "quiz": {
-      const sourceMaterial = text.length < 80 && history ? `${history}\n\nRequest: ${text}` : text;
-      return `Create 3-4 multiple-choice quiz questions based ONLY on the study material below. Return exactly this JSON shape with no markdown or extra text: {"questions":[{"question":"Question text?","options":["Option A","Option B","Option C","Option D"],"answerIndex":0,"explanation":"Short 1-sentence explanation."}]}\n\nMaterial:\n${sourceMaterial}`;
+      return `${stylePrefix}Create 3-4 multiple-choice quiz questions based ONLY on the study material below. Return exactly this JSON shape with no markdown or extra text: {"questions":[{"question":"Question text?","options":["Option A","Option B","Option C","Option D"],"answerIndex":0,"explanation":"Short 1-sentence explanation."}]}\n\nMaterial:\n${text}`;
     }
     case "grammar":
-      return `Fix grammar and spelling in these study notes while keeping the meaning:\n\n${text}`;
+      return `${stylePrefix}Fix grammar and spelling in these study notes while keeping the meaning:\n\n${text}`;
     case "title":
-      return `Suggest one concise, clear title (max 8 words) for these study notes:\n\n${text}`;
+      return `${stylePrefix}Suggest one concise, clear title (max 8 words) for these study notes:\n\n${text}`;
     case "todos":
-      return `Extract actionable study to-dos or review items from these notes as a short bullet list:\n\n${text}`;
+      return `${stylePrefix}Extract actionable study to-dos or review items from these notes as a short bullet list:\n\n${text}`;
     case "deep-analyze":
-      return `Provide a deep study analysis of these notes: key concepts, potential exam questions, and gaps to review:\n\n${text}`;
+      return `${stylePrefix}Provide a deep study analysis of these notes: key concepts, potential exam questions, and gaps to review:\n\n${text}`;
     case "translate":
-      return `Translate these study notes accurately into ${translateLangEl.value}:\n\n${text}`;
+      return `${stylePrefix}Translate these study notes accurately into ${translateLangEl.value}. Do not add a greeting or sign-off:\n\n${text}`;
     default:
       return text;
   }
@@ -1557,7 +1977,7 @@ function escapeHtml(str) {
 function formatInlineMd(escapedLine) {
   return escapedLine
     .replace(/`([^`]+)`/g, '<code class="md-inline-code">$1</code>')
-    .replace(/\$([^$\n]{1,32})\$/g, '<code class="md-inline-code">$1</code>')
+    .replace(/\$([^\s$](?:[^$\n]{0,30}[^\s$])?)\$/g, '<code class="md-inline-code">$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*]+)\*/g, "<em>$1</em>");
 }
@@ -1622,7 +2042,7 @@ function parseQuizItems(rawText) {
 
 function setRunning(running, aiMsg = null) {
   runAiBtn.hidden = running;
-  runAiBtn.disabled = running;
+  syncComposerSendButton();
   taskMenuBtn.disabled = running;
   if (modelMenuBtn) modelMenuBtn.disabled = running;
   cancelAiBtn.hidden = !running;
@@ -1640,14 +2060,19 @@ async function handleRun() {
 
   const rawText = contentInput.value.trim();
   const attachment = pendingAttachment ? { ...pendingAttachment } : null;
-  const text = rawText || (attachment ? "Summarize this study image and highlight key concepts." : "");
+  const text =
+    rawText ||
+    (attachment && !attachment.displayOnly
+      ? "Summarize this study image and highlight key concepts."
+      : "");
   const task = selectedTask;
+  const history = getChatHistory(chat);
   const taskLabel =
     task === "translate"
       ? `Translate (${translateLangEl.value})`
       : TASK_LABELS[task] || "Prompt";
 
-  if (!text && !attachment) {
+  if (!text) {
     contentInput.focus();
     return;
   }
@@ -1680,8 +2105,9 @@ async function handleRun() {
     }
   }
 
-  if (chat.autoTitled) {
+  if (chat.autoTitled && !chat.messages.some((message) => message.role === "user")) {
     chat.title = deriveTitle(text);
+    chat.autoTitled = false;
     titleInput.value = chat.title;
   }
 
@@ -1689,6 +2115,7 @@ async function handleRun() {
     id: makeId(),
     role: "user",
     taskLabel,
+    taskKey: task,
     text,
     attachment: attachment ? { name: attachment.name, dataUrl: attachment.dataUrl } : null,
     createdAt: Date.now(),
@@ -1699,7 +2126,6 @@ async function handleRun() {
   chat.draft = "";
   chat.updatedAt = Date.now();
   contentInput.value = "";
-  charCountEl.textContent = "0 chars";
   autoResizeEditor();
 
   if (route.blocked || !route.mode) {
@@ -1728,7 +2154,8 @@ async function handleRun() {
     privacySummary: "",
     latencyText: "0.0s…",
     reason: route.reason,
-    text: preferLocal ? "Checking local Gemini Nano…" : "Masking identifiers & connecting to Cloud…",
+    text: preferLocal ? "Thinking on-device…" : "Thinking with identifiers masked…",
+    hideReason: chat.isPrivate && preferLocal,
     createdAt: Date.now(),
   };
 
@@ -1739,6 +2166,7 @@ async function handleRun() {
   activeAbortController = new AbortController();
   const { signal } = activeAbortController;
   setRunning(true, aiMsg);
+  announce("Generating an answer.");
 
   try {
     let res;
@@ -1753,6 +2181,7 @@ async function handleRun() {
       res = await runChunkedOnDevice({
         text,
         task,
+        history,
         signal,
         onProgress: (msg) => {
           aiMsg.text = msg;
@@ -1811,8 +2240,9 @@ async function handleRun() {
 
       try {
         const runQuizRequest = () => runAI({
-          prompt: buildPrompt(task, inputText, chat),
-          image: attachment,
+          prompt: buildPrompt(task, inputText),
+          history,
+          image: attachment && !attachment.displayOnly ? attachment : null,
           mode: route.mode,
           signal,
           onStatus: updateLiveStatus,
@@ -1835,17 +2265,21 @@ async function handleRun() {
     }
 
     const estimatedTextBytes = new Blob([text, res.text]).size;
-    recordStat(res.source, res.ms, estimatedTextBytes, res.maskedCount || 0);
-
     const isOnDevice = res.source === "on-device";
     privacySummary = isOnDevice ? "" : (res.privacySummary || privacySummary);
     const reasonText =
       route.mode === "PREFER_ON_DEVICE" && !isOnDevice
         ? `${route.reason} (Fell back to cloud.)`
         : `${route.reason}${extraReason}`;
+    recordStat(res.source, res.ms, estimatedTextBytes, res.maskedCount || 0, {
+      task: taskLabel,
+      reason: reasonText,
+    });
 
     aiMsg.badgeText = isOnDevice ? "Gemini Nano" : "Gemini 3.5 Flash-Lite";
     aiMsg.badgeClass = isOnDevice ? "badge-on-device" : "badge-cloud";
+    aiMsg.accuracyNote = isOnDevice;
+    aiMsg.hideReason = chat.isPrivate && isOnDevice;
     aiMsg.privacySummary = !isOnDevice ? privacySummary : "";
     aiMsg.sanitizedPrompt = !isOnDevice ? (res.sanitizedPrompt || "") : "";
     aiMsg.latencyText = formatSec(res.ms);
@@ -1866,6 +2300,7 @@ async function handleRun() {
     chat.updatedAt = Date.now();
     saveNotes();
     renderAll();
+    announce("Answer ready.");
   } catch (err) {
     if (err?.name === "AbortError") {
       aiMsg.badgeText = "Cancelled";
@@ -1880,6 +2315,7 @@ async function handleRun() {
     }
     saveNotes();
     renderThread();
+    announce(aiMsg.badgeText === "Cancelled" ? "Stopped." : "The request failed.");
   } finally {
     activeAbortController = null;
     setRunning(false);
@@ -1992,6 +2428,11 @@ taskMenuBtn.addEventListener("click", (e) => {
   setPopoverOpen(taskPopover.hidden);
 });
 
+addMenuBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setAddPopoverOpen(addPopover.hidden);
+});
+
 modelMenuBtn?.addEventListener("click", (e) => {
   e.stopPropagation();
   setModelPopoverOpen(modelPopover.hidden);
@@ -2008,15 +2449,27 @@ document.addEventListener("click", (e) => {
   if (!taskPopover.hidden && !taskPopover.contains(e.target) && e.target !== taskMenuBtn) {
     setPopoverOpen(false);
   }
+  if (!addPopover.hidden && !addPopover.contains(e.target) && !addMenuBtn.contains(e.target)) {
+    setAddPopoverOpen(false);
+  }
   if (modelPopover && !modelPopover.hidden && !modelPopover.contains(e.target) && !modelMenuBtn?.contains(e.target)) {
     setModelPopoverOpen(false);
   }
 });
 
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !addPopover.hidden) {
+    setAddPopoverOpen(false);
+    addMenuBtn.focus();
+  }
+});
+
 newNoteBtn.addEventListener("click", () => {
+  const previousId = activeId;
   const note = createNote({ isPrivate: profile.defaultPrivate });
   notes.unshift(note);
   activeId = note.id;
+  if (previousId !== note.id) removeEmptyChat(previousId);
   saveNotes();
   if (!homeView.hidden) showView("workspace");
   else setDrawerOpen(false);
@@ -2024,18 +2477,10 @@ newNoteBtn.addEventListener("click", () => {
   contentInput.focus();
 });
 
-deleteNoteBtn.addEventListener("click", () => {
-  deleteNoteById(activeId);
-});
-
-renameNoteBtn?.addEventListener("click", () => {
-  titleInput.focus();
-  titleInput.select();
-});
-
 resetStatsBtn.addEventListener("click", (e) => {
   e.stopPropagation();
-  stats = { ...DEFAULT_STATS };
+  if (!window.confirm("Clear all routing statistics and recent runs stored on this device?")) return;
+  stats = createEmptyStats();
   saveStats();
   renderStats();
 });
@@ -2051,20 +2496,18 @@ titleInput.addEventListener("input", () => {
 });
 
 contentInput.addEventListener("input", () => {
+  autoResizeEditor();
   const note = getActiveNote();
   if (!note) return;
   note.draft = contentInput.value;
   note.updatedAt = Date.now();
-  charCountEl.textContent = `${note.draft.trim().length} chars`;
-  autoResizeEditor();
-  saveNotes();
+  saveNotes(800);
 });
 
 contentInput.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-    e.preventDefault();
-    handleRun();
-  }
+  if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  if (!e.ctrlKey && !e.metaKey) handleRun();
 });
 
 privateToggle.addEventListener("change", () => {
@@ -2100,6 +2543,9 @@ cancelAiBtn.addEventListener("click", () => {
 
 window.addEventListener("online", updateOfflineBanner);
 window.addEventListener("offline", updateOfflineBanner);
+window.addEventListener("pagehide", () => {
+  void flushChatSave();
+});
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -2283,6 +2729,19 @@ function saveProfile() {
   localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
 }
 
+function renderLastBackupLabel() {
+  if (!lastBackupTimeEl) return;
+  const timestamp = localStorage.getItem(BACKUP_TIMESTAMP_KEY);
+  if (!timestamp) {
+    lastBackupTimeEl.textContent = "Last backup: never";
+    return;
+  }
+  const date = new Date(timestamp);
+  lastBackupTimeEl.textContent = Number.isNaN(date.getTime())
+    ? "Last backup: never"
+    : `Last backup: ${date.toLocaleString()}`;
+}
+
 function getInitials(name) {
   const parts = String(name || "S").trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "S";
@@ -2309,25 +2768,36 @@ function renderProfile() {
     profileRoutingTelemetry.checked = profile.routingTelemetry !== false;
   }
 
-  let totalBytes = 0;
-  for (const key of [NOTES_KEY, STATS_KEY, PROFILE_KEY, TOUR_KEY]) {
-    const val = localStorage.getItem(key) || "";
-    totalBytes += new Blob([key, val]).size;
+  const chatBytes = new Blob([JSON.stringify(notes)]).size;
+  let smallBytes = 0;
+  for (const key of [STATS_KEY, PROFILE_KEY, TOUR_KEY, BACKUP_TIMESTAMP_KEY]) {
+    smallBytes += new Blob([key, localStorage.getItem(key) || ""]).size;
   }
-  const usedKb = (totalBytes / 1024).toFixed(1);
-  const quotaKb = 5120;
-  const pct = Math.min(100, Math.max(1, Math.round((totalBytes / (quotaKb * 1024)) * 100)));
+  const appBytes = chatBytes + smallBytes;
   const msgCount = notes.reduce((acc, n) => acc + (n.messages?.length || 0), 0);
+  const formatBytes = (bytes) =>
+    bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
 
   if (profileQuotaSummary) {
-    profileQuotaSummary.textContent = `${usedKb} KB / ~${quotaKb.toLocaleString()} KB estimated storage`;
+    profileQuotaSummary.textContent = `Your notes: ${formatBytes(appBytes)}`;
   }
+  getStorageInfo()
+    .then(({ usage, quota, persisted }) => {
+      if (profileQuotaSummary) {
+        profileQuotaSummary.textContent =
+          `Your notes: ${formatBytes(appBytes)} · Browser storage for this site: ` +
+          `${formatBytes(usage)} of ${formatBytes(quota)}${persisted ? " (persistent)" : ""}`;
+      }
+      if (profileQuotaBar) {
+        const pct = quota ? Math.min(100, Math.max(1, Math.round((usage / quota) * 100))) : 1;
+        profileQuotaBar.style.width = `${pct}%`;
+      }
+    })
+    .catch(() => {});
   if (profileChatsCount) {
     profileChatsCount.textContent = `${notes.length} chats · ${msgCount} messages`;
   }
-  if (profileQuotaBar) {
-    profileQuotaBar.style.width = `${pct}%`;
-  }
+  renderLastBackupLabel();
 
 }
 
@@ -2383,7 +2853,7 @@ profileRoutingTelemetry?.addEventListener("change", () => {
   profile.routingTelemetry = profileRoutingTelemetry.checked;
   saveProfile();
   if (!profile.routingTelemetry) {
-    stats = { ...DEFAULT_STATS };
+    stats = createEmptyStats();
   }
   saveStats();
   renderStats();
@@ -2395,9 +2865,12 @@ chatSearchInput?.addEventListener("input", () => {
   renderSidebar();
 });
 
-profileExportBtn?.addEventListener("click", () => {
+function exportFullBackup() {
+  const timestamp = new Date();
   const payload = {
-    exportedAt: new Date().toISOString(),
+    schema: BACKUP_SCHEMA,
+    version: BACKUP_VERSION,
+    exportedAt: timestamp.toISOString(),
     profile,
     stats,
     chats: notes,
@@ -2406,63 +2879,148 @@ profileExportBtn?.addEventListener("click", () => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `hybridnotes-notes-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `hybridnotes-backup-${timestamp.toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(url);
-});
+  try {
+    localStorage.setItem(BACKUP_TIMESTAMP_KEY, timestamp.toISOString());
+  } catch (error) {
+    console.warn("Backup exported, but its timestamp could not be saved:", error);
+  }
+  renderLastBackupLabel();
+}
+
+profileExportBtn?.addEventListener("click", exportFullBackup);
 
 profileImportBtn?.addEventListener("click", () => {
   profileImportInput?.click();
 });
+
+let pendingBackupImport = null;
+
+function openBackupImportDialog(errorText = "") {
+  if (!backupImportDialog) return;
+  backupImportError.textContent = errorText;
+  backupImportError.hidden = !errorText;
+  backupImportPreview.hidden = !pendingBackupImport;
+  backupImportModeNote.hidden = !pendingBackupImport;
+  backupImportActions.hidden = !pendingBackupImport;
+  backupImportDialog.showModal();
+}
 
 profileImportInput?.addEventListener("change", async () => {
   const file = profileImportInput.files?.[0];
   profileImportInput.value = "";
   if (!file) return;
   try {
-    const parsed = JSON.parse(await file.text());
-    const incoming = Array.isArray(parsed?.chats) ? parsed.chats.map(migrateNote) : [];
-    if (incoming.length === 0) {
-      window.alert("No saved notes were found in that file.");
-      return;
-    }
-    const existingIds = new Set(notes.map((n) => n.id));
-    let added = 0;
-    for (const chat of incoming) {
-      if (!existingIds.has(chat.id)) {
-        notes.push(chat);
-        existingIds.add(chat.id);
-        added += 1;
-      }
-    }
-    if (added > 0) {
-      notes.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      activeId = notes[0]?.id || activeId;
-      saveNotes();
-      renderAll();
-      renderProfile();
-    }
-    window.alert(added > 0 ? `Loaded ${added} saved ${added === 1 ? "chat" : "chats"}!` : "All notes from that file are already here.");
-  } catch {
-    window.alert("Could not open that file. Please choose a file saved from HybridNotes.");
+    pendingBackupImport = validateBackupPayload(JSON.parse(await file.text()));
+    const counts = countBackupItems(pendingBackupImport.chats);
+    backupImportPreview.textContent =
+      `This backup contains ${counts.chats} ${counts.chats === 1 ? "chat" : "chats"}, ` +
+      `${counts.messages} ${counts.messages === 1 ? "message" : "messages"}, and ` +
+      `${counts.cards} ${counts.cards === 1 ? "study card" : "study cards"}.`;
+    openBackupImportDialog();
+  } catch (error) {
+    pendingBackupImport = null;
+    openBackupImportDialog(error?.message || "This file is not a valid HybridNotes backup.");
   }
 });
+
+async function applyBackupImport(mode) {
+  if (!pendingBackupImport) return;
+  try {
+    await flushChatSave();
+    const incoming = pendingBackupImport.chats.map(migrateNote);
+    let nextNotes;
+    let nextActiveId = activeId;
+    let nextProfile = profile;
+    let nextStats = stats;
+    if (mode === "replace") {
+      nextNotes = incoming.length ? incoming : [createNote()];
+      nextActiveId = nextNotes[0]?.id || null;
+      if (pendingBackupImport.profile) {
+        nextProfile = { ...DEFAULT_PROFILE, ...pendingBackupImport.profile };
+      }
+      if (pendingBackupImport.stats) {
+        nextStats = normalizeStats(pendingBackupImport.stats);
+      }
+    } else {
+      nextNotes = [...notes];
+      const existingIds = new Set(nextNotes.map((chat) => chat.id));
+      for (const chat of incoming) {
+        if (!existingIds.has(chat.id)) {
+          nextNotes.push(chat);
+          existingIds.add(chat.id);
+        }
+      }
+      nextNotes.sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0));
+      nextActiveId = nextNotes[0]?.id || nextActiveId;
+    }
+
+    await saveChats(nextNotes);
+    notes = nextNotes;
+    activeId = nextActiveId;
+    if (mode === "replace" && pendingBackupImport.profile) {
+      profile = nextProfile;
+      saveProfile();
+    }
+    if (mode === "replace" && pendingBackupImport.stats) {
+      stats = nextStats;
+      saveStats();
+    }
+    renderAll();
+    renderProfile();
+    renderStats();
+    backupImportDialog.close();
+    pendingBackupImport = null;
+  } catch (error) {
+    console.error("Could not apply the selected backup:", error);
+    backupImportError.textContent = "The backup could not be applied. Your existing local data was not intentionally cleared.";
+    backupImportError.hidden = false;
+  }
+}
+
+backupImportCloseBtn?.addEventListener("click", () => {
+  backupImportDialog?.close();
+  pendingBackupImport = null;
+});
+backupImportMergeBtn?.addEventListener("click", () => applyBackupImport("merge"));
+backupImportReplaceBtn?.addEventListener("click", () => applyBackupImport("replace"));
 
 profileTourBtn?.addEventListener("click", () => {
   showView("workspace");
   openDemoModal(0);
 });
 
-profileClearBtn?.addEventListener("click", () => {
-  if (!window.confirm("Clear all local chats, routing stats, and profile on this device?")) return;
+profileClearBtn?.addEventListener("click", () => profileClearDialog?.showModal());
+profileClearCancelBtn?.addEventListener("click", () => profileClearDialog?.close());
+profileClearExportBtn?.addEventListener("click", exportFullBackup);
+profileClearConfirmBtn?.addEventListener("click", async () => {
+  profileClearDialog?.close();
+  try {
+    await flushChatSave();
+    await clearStoredChats();
+  } catch (error) {
+    console.error("Could not clear chats from IndexedDB:", error);
+    window.alert("Could not clear saved chats. Please try again.");
+    return;
+  }
   localStorage.removeItem(NOTES_KEY);
   localStorage.removeItem(STATS_KEY);
   localStorage.removeItem(PROFILE_KEY);
   localStorage.removeItem(TOUR_KEY);
+  localStorage.removeItem(BACKUP_TIMESTAMP_KEY);
   profile = { ...DEFAULT_PROFILE };
-  stats = { ...DEFAULT_STATS };
-  notes = loadNotes();
+  stats = createEmptyStats();
+  const blankChat = createNote();
+  notes = [blankChat];
   activeId = notes[0]?.id || null;
+  try {
+    await createChat(blankChat);
+  } catch (error) {
+    console.error("Could not create a new chat after clearing storage:", error);
+    window.alert("The data was cleared, but a new chat could not be saved.");
+  }
   renderAll();
   renderProfile();
 });
@@ -2477,26 +3035,221 @@ renderAll();
 // === Composer File & Image Drop / Paste ===
 const editorWrapEl = document.getElementById("editor-wrap");
 const attachmentPreviewEl = document.getElementById("attachment-preview");
+const attachmentPreviewOpenBtn = document.getElementById("attachment-preview-open");
 const attachmentThumbEl = document.getElementById("attachment-thumb");
 const attachmentNameEl = document.getElementById("attachment-name");
 const attachmentRemoveBtn = document.getElementById("attachment-remove-btn");
 const attachFileBtn = document.getElementById("attach-file-btn");
 const attachFileInput = document.getElementById("attach-file-input");
+const cameraCaptureBtn = document.getElementById("camera-capture-btn");
+const cameraCaptureInput = document.getElementById("camera-capture-input");
+const voiceNoteBtn = document.getElementById("voice-note-btn");
+const voiceNoteStatus = document.getElementById("voice-note-status");
 const ocrModal = document.getElementById("ocr-preview-modal");
 const ocrClose = document.getElementById("ocr-preview-close");
 const ocrText = document.getElementById("ocr-preview-text");
 const ocrConfirm = document.getElementById("ocr-preview-confirm");
 const ocrProgress = document.getElementById("ocr-progress");
 
+function setVoiceNoteStatus(message) {
+  voiceNoteStatus.textContent = message;
+  voiceNoteStatus.hidden = !message;
+}
+
+function updateVoiceDraft(transcript) {
+  const base = voiceNoteBaseDraft.trim();
+  const spoken = String(transcript || "").trim();
+  contentInput.value = [base, spoken].filter(Boolean).join("\n\n");
+  contentInput.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 function clearPendingAttachment() {
   pendingAttachment = null;
   if (attachmentPreviewEl) attachmentPreviewEl.hidden = true;
-  if (attachmentThumbEl) {
-    attachmentThumbEl.hidden = true;
-    attachmentThumbEl.removeAttribute("src");
-  }
+  if (attachmentPreviewOpenBtn) attachmentPreviewOpenBtn.hidden = true;
+  if (attachmentThumbEl) attachmentThumbEl.removeAttribute("src");
   if (attachmentNameEl) attachmentNameEl.textContent = "";
   if (attachFileInput) attachFileInput.value = "";
+  syncComposerSendButton();
+}
+
+attachmentPreviewOpenBtn?.addEventListener("click", () => {
+  const imageSource = getLocalImageSource({ dataUrl: attachmentThumbEl?.getAttribute("src") });
+  const filename = attachmentNameEl?.textContent.trim();
+  const imageLabel = filename ? `Open image: ${filename}` : "Open image";
+  attachmentPreviewOpenBtn.setAttribute("aria-label", imageLabel);
+  attachmentPreviewOpenBtn.title = imageLabel;
+  openImagePreview(attachmentPreviewOpenBtn, imageSource, filename || "Attached study image");
+});
+
+function appendToDraft(text, { focus = true } = {}) {
+  const addition = String(text || "").trim();
+  if (!addition) return;
+  const prefix = contentInput.value.trim() ? `${contentInput.value.trim()}\n\n` : "";
+  contentInput.value = `${prefix}${addition}`;
+  const chat = getActiveNote();
+  if (chat) {
+    chat.draft = contentInput.value;
+    saveNotes();
+  }
+  autoResizeEditor();
+  if (focus) contentInput.focus();
+}
+
+let pendingOcrFile = null;
+
+async function fileToThumbnailDataUrl(file, maxSide = 1280) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } catch {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+  }
+}
+
+// Shows the image as a clickable thumbnail in the composer and the chat.
+// It is display-only: the image itself is never sent to any AI model.
+async function attachImageForDisplay(file) {
+  const dataUrl = await fileToThumbnailDataUrl(file);
+  pendingAttachment = { name: file.name || "image", dataUrl, displayOnly: true };
+  if (attachmentThumbEl) attachmentThumbEl.src = dataUrl;
+  if (attachmentNameEl) attachmentNameEl.textContent = pendingAttachment.name;
+  if (attachmentPreviewEl) attachmentPreviewEl.hidden = false;
+  if (attachmentPreviewOpenBtn) attachmentPreviewOpenBtn.hidden = false;
+  syncComposerSendButton();
+}
+
+let ocrAbortController = null;
+let ocrStatusEl = null;
+let ocrAiBtn = null;
+
+const OCR_AI_PROMPT =
+  "Transcribe all readable text in this image exactly as written. Keep the line breaks. " +
+  "Return only the transcribed text and nothing else. If there is no readable text, reply exactly: NO_TEXT";
+
+function dataUrlToBlob(dataUrl) {
+  const [header, base64] = String(dataUrl).split(",");
+  const mimeType = header.match(/^data:([^;]+)/)?.[1] || "image/jpeg";
+  const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  return new Blob([bytes], { type: mimeType });
+}
+
+function ensureOcrFallbackUi() {
+  if (!ocrStatusEl && ocrText) {
+    ocrStatusEl = document.createElement("p");
+    ocrStatusEl.className = "demo-desc";
+    ocrStatusEl.setAttribute("role", "status");
+    ocrStatusEl.hidden = true;
+    (ocrProgress || ocrText).after(ocrStatusEl);
+  }
+  if (!ocrAiBtn && ocrConfirm) {
+    ocrAiBtn = document.createElement("button");
+    ocrAiBtn.type = "button";
+    ocrAiBtn.className = "pill-btn btn-ghost";
+    ocrAiBtn.hidden = true;
+    ocrAiBtn.addEventListener("click", runOcrAiFallback);
+    ocrConfirm.before(ocrAiBtn);
+  }
+}
+
+function setOcrStatus(message) {
+  ensureOcrFallbackUi();
+  if (!ocrStatusEl) return;
+  ocrStatusEl.textContent = message || "";
+  ocrStatusEl.hidden = !message;
+}
+
+function showOcrFallback(reason) {
+  ensureOcrFallbackUi();
+  if (!ocrAiBtn) return;
+  const lead = /[.!?]["')]?$/.test(String(reason).trim()) ? reason : `${reason}.`;
+  const mustStayLocal = isAppOffline() || Boolean(getActiveNote()?.isPrivate);
+  if (mustStayLocal) {
+    if (lastNanoStatus === "available") {
+      ocrAiBtn.textContent = "Read with Gemini Nano";
+      ocrAiBtn.hidden = false;
+      setOcrStatus(
+        `${lead} This chat is Private or offline, so you can try on-device Gemini Nano. Nothing leaves your device.`
+      );
+    } else {
+      ocrAiBtn.hidden = true;
+      setOcrStatus(
+        `${lead} Private and offline mode keep images on your device, and on-device AI isn't available here. ` +
+          "Try a clearer, closer photo of printed text, or type the note."
+      );
+    }
+    return;
+  }
+  ocrAiBtn.textContent = "Read with AI instead";
+  ocrAiBtn.hidden = false;
+  setOcrStatus(
+    `${lead} You can try AI instead: it uses on-device Gemini Nano if available, otherwise it sends this image ` +
+      "to Google's Gemini. Names and numbers inside an image can't be masked."
+  );
+}
+
+async function runOcrAiFallback() {
+  const file = pendingOcrFile;
+  if (!file || ocrAbortController) return;
+  const mustStayLocal = isAppOffline() || Boolean(getActiveNote()?.isPrivate);
+  ocrAbortController = new AbortController();
+  const { signal } = ocrAbortController;
+  if (ocrAiBtn) ocrAiBtn.disabled = true;
+  setOcrStatus(
+    mustStayLocal ? "Reading the image with Gemini Nano on your device…" : "Reading the image with AI…"
+  );
+  try {
+    const dataUrl = await fileToThumbnailDataUrl(file, 1600);
+    const image = {
+      name: file.name || "image",
+      blob: dataUrlToBlob(dataUrl),
+      base64: dataUrl.split(",")[1],
+      mimeType: "image/jpeg",
+    };
+    const res = await runAI({
+      prompt: OCR_AI_PROMPT,
+      history: [],
+      image,
+      mode: mustStayLocal ? "ONLY_ON_DEVICE" : "PREFER_ON_DEVICE",
+      signal,
+      onStatus: (message) => setOcrStatus(message),
+    });
+    const text = String(res.text || "").trim();
+    recordStat(res.source, res.ms, new Blob([text]).size, 0, {
+      task: "Read image text",
+      reason: "Local OCR could not read the image, so the AI read it.",
+    });
+    const via = res.source === "on-device" ? "Gemini Nano on your device" : "Gemini in the cloud";
+    if (!text || /^NO_TEXT\b/i.test(text)) {
+      setOcrStatus(`${via} couldn't find readable text in this image.`);
+    } else {
+      if (ocrText) ocrText.value = text;
+      if (ocrConfirm) ocrConfirm.disabled = false;
+      setOcrStatus(`Text read by ${via}. Check it, then insert.`);
+    }
+  } catch (error) {
+    if (error?.name !== "AbortError") {
+      console.warn("[HybridNotes] AI image reading failed:", error);
+      setOcrStatus(error?.message || "The AI could not read this image.");
+    }
+  } finally {
+    ocrAbortController = null;
+    if (ocrAiBtn) ocrAiBtn.disabled = false;
+  }
 }
 
 async function handleIncomingFile(file) {
@@ -2513,23 +3266,29 @@ async function handleIncomingFile(file) {
       chat.draft = contentInput.value;
       saveNotes();
     }
-    charCountEl.textContent = `${contentInput.value.trim().length} chars`;
     autoResizeEditor();
     contentInput.focus();
     return;
   }
 
   if (file.type.startsWith("image/")) {
-    if (ocrModal) ocrModal.showModal();
+    pendingOcrFile = file;
+    ocrAbortController?.abort();
+    ocrAbortController = null;
+    if (ocrModal && !ocrModal.open) ocrModal.showModal();
     if (ocrText) {
       ocrText.value = "";
       ocrText.disabled = true;
     }
     if (ocrConfirm) ocrConfirm.disabled = true;
+    ensureOcrFallbackUi();
+    if (ocrAiBtn) ocrAiBtn.hidden = true;
+    setOcrStatus("Reading text on your device…");
     if (ocrProgress) {
       ocrProgress.hidden = false;
       ocrProgress.value = 0;
     }
+    let failure = "";
     try {
       const result = await extractText(file, {
         lang: "eng",
@@ -2537,47 +3296,228 @@ async function handleIncomingFile(file) {
           if (ocrProgress) ocrProgress.value = progress;
         },
       });
-      if (ocrText) {
-        ocrText.value = result.text || "";
-        ocrText.disabled = false;
+      if ((result.text || "").trim()) {
+        if (ocrText) ocrText.value = result.text;
+        if (ocrConfirm) ocrConfirm.disabled = false;
+        if (Number.isFinite(result.confidence) && result.confidence < 55) {
+          showOcrFallback("Local OCR wasn't confident about this text (handwriting is hard for it).");
+        } else {
+          setOcrStatus("Text found on your device. Check it, then insert.");
+        }
+      } else {
+        failure = "Local OCR didn't find any text in this image.";
       }
-      if (ocrConfirm) ocrConfirm.disabled = !(result.text || "").trim();
     } catch (error) {
-      if (ocrText) {
-        ocrText.value = "";
-        ocrText.disabled = false;
-      }
-      window.alert(error?.message || "Could not read text from this image.");
+      console.warn("[HybridNotes] Local OCR failed:", error);
+      failure = error?.message || "Local OCR could not run.";
     } finally {
+      if (ocrText) ocrText.disabled = false;
       if (ocrProgress) ocrProgress.hidden = true;
     }
+    if (failure) showOcrFallback(failure);
   }
 }
 
-attachFileBtn?.addEventListener("click", () => attachFileInput?.click());
+attachFileBtn?.addEventListener("click", () => {
+  setAddPopoverOpen(false);
+  attachFileInput?.click();
+});
 attachFileInput?.addEventListener("change", (e) => {
   const file = e.target.files?.[0];
   if (file) handleIncomingFile(file);
 });
+cameraCaptureBtn?.addEventListener("click", () => {
+  setAddPopoverOpen(false);
+  cameraCaptureInput?.click();
+});
+cameraCaptureInput?.addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  if (file) handleIncomingFile(file);
+  cameraCaptureInput.value = "";
+});
 attachmentRemoveBtn?.addEventListener("click", clearPendingAttachment);
 ocrClose?.addEventListener("click", () => ocrModal?.close());
+ocrModal?.addEventListener("close", () => {
+  ocrAbortController?.abort();
+  ocrAbortController = null;
+});
 ocrModal?.addEventListener("click", (event) => {
   if (event.target === ocrModal) ocrModal.close();
 });
-ocrConfirm?.addEventListener("click", () => {
+ocrConfirm?.addEventListener("click", async () => {
   const extracted = ocrText?.value.trim();
   if (!extracted) return;
-  const prefix = contentInput.value.trim() ? `${contentInput.value.trim()}\n\n` : "";
-  contentInput.value = `${prefix}${extracted}`;
-  const chat = getActiveNote();
-  if (chat) {
-    chat.draft = contentInput.value;
-    saveNotes();
-  }
-  charCountEl.textContent = `${contentInput.value.trim().length} chars`;
-  autoResizeEditor();
+  appendToDraft(extracted);
   ocrModal?.close();
-  contentInput.focus();
+  if (pendingOcrFile) {
+    const imageFile = pendingOcrFile;
+    pendingOcrFile = null;
+    try {
+      await attachImageForDisplay(imageFile);
+    } catch (error) {
+      console.warn("Could not show the image thumbnail:", error);
+    }
+  }
+});
+
+let speechRecognition = null;
+let isRecordingVoiceNote = false;
+let hasVoiceTranscript = false;
+let voiceNoteBaseDraft = "";
+let voiceFinalTranscript = "";
+
+let voiceStopChip = null;
+
+function syncVoiceStopChip(isRecording) {
+  if (!voiceNoteStatus) return;
+  if (!voiceStopChip) {
+    voiceStopChip = document.createElement("button");
+    voiceStopChip.type = "button";
+    voiceStopChip.className = "voice-stop-chip";
+    voiceStopChip.setAttribute("aria-label", "Stop recording");
+    voiceStopChip.innerHTML =
+      '<span class="voice-stop-dot" aria-hidden="true"></span><span>Recording… Stop</span>';
+    voiceStopChip.addEventListener("click", stopVoiceNote);
+    voiceNoteStatus.after(voiceStopChip);
+  }
+  voiceStopChip.hidden = !isRecording;
+}
+
+function setVoiceNoteButtonLabel(label) {
+  if (!voiceNoteBtn) return;
+  voiceNoteBtn.setAttribute("aria-label", label);
+  voiceNoteBtn.setAttribute("title", label);
+  voiceNoteBtn.querySelector("span").textContent = label;
+  syncVoiceStopChip(label === "Stop recording");
+}
+
+function stopVoiceNote() {
+  if (!speechRecognition || !isRecordingVoiceNote) return;
+  isRecordingVoiceNote = false;
+  voiceNoteBtn?.setAttribute("aria-pressed", "false");
+  setVoiceNoteButtonLabel("Record a voice note");
+  speechRecognition.stop();
+}
+
+const SPEECH_ERROR_MESSAGES = {
+  "not-allowed": "Microphone access is blocked. Allow it in the browser's site settings, then try again.",
+  "service-not-allowed": "Speech recognition is blocked in this browser or by a policy.",
+  "audio-capture": "No microphone was found. Check that one is connected and selected in your system sound settings.",
+  "no-speech": "No speech was detected. Check that the right microphone is selected, then try again.",
+  "network": "Couldn't reach the speech service. Browser dictation needs an internet connection.",
+  "language-not-supported": "This language isn't supported for voice notes.",
+};
+
+async function prepareLocalSpeech(SpeechRecognitionAPI, lang) {
+  if (typeof SpeechRecognitionAPI.available !== "function") return false;
+  try {
+    const status = await SpeechRecognitionAPI.available({ langs: [lang], processLocally: true });
+    if (status === "unavailable") return false;
+    if (status !== "available") {
+      setVoiceNoteStatus("Downloading the on-device speech pack…");
+      return Boolean(await SpeechRecognitionAPI.install({ langs: [lang], processLocally: true }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+voiceNoteBtn?.addEventListener("click", async () => {
+  if (isRecordingVoiceNote) {
+    stopVoiceNote();
+    return;
+  }
+
+  const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognitionAPI) {
+    setVoiceNoteStatus("Voice transcription is not supported by this browser.");
+    return;
+  }
+
+  const lang = navigator.language || "en-US";
+  const mustStayLocal = isAppOffline() || Boolean(getActiveNote()?.isPrivate);
+  if (mustStayLocal && !(await prepareLocalSpeech(SpeechRecognitionAPI, lang))) {
+    setVoiceNoteStatus(
+      "Private and offline mode need on-device speech recognition, which isn't available here. Turn off Private mode to use online dictation, or type your note."
+    );
+    return;
+  }
+
+  speechRecognition = new SpeechRecognitionAPI();
+  speechRecognition.continuous = true;
+  speechRecognition.interimResults = true;
+  speechRecognition.lang = lang;
+  if (mustStayLocal) speechRecognition.processLocally = true;
+
+  speechRecognition.onresult = (event) => {
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const text = event.results[i][0].transcript;
+      if (event.results[i].isFinal) {
+        voiceFinalTranscript = `${voiceFinalTranscript} ${text}`.replace(/\s+/g, " ").trim();
+      } else {
+        interim += text;
+      }
+    }
+    const spoken = `${voiceFinalTranscript} ${interim}`.trim();
+    if (spoken) {
+      hasVoiceTranscript = true;
+      updateVoiceDraft(spoken);
+    }
+  };
+
+  speechRecognition.onerror = (event) => {
+    console.warn("[HybridNotes] Speech error:", event.error, event.message);
+    setVoiceNoteStatus(
+      SPEECH_ERROR_MESSAGES[event.error] || `Voice transcription failed: ${event.error}.`
+    );
+    isRecordingVoiceNote = false;
+    voiceNoteBtn.setAttribute("aria-pressed", "false");
+    setVoiceNoteButtonLabel("Record a voice note");
+  };
+
+  speechRecognition.onend = () => {
+    // Chrome ends sessions on its own after a pause. Keep going until the user presses stop.
+    if (isRecordingVoiceNote) {
+      try {
+        speechRecognition.start();
+        return;
+      } catch {
+        // fall through and finish normally
+      }
+    }
+    isRecordingVoiceNote = false;
+    voiceNoteBtn?.setAttribute("aria-pressed", "false");
+    setVoiceNoteButtonLabel("Record a voice note");
+    if (voiceNoteStatus.textContent.startsWith("Listening")) {
+      setVoiceNoteStatus(
+        hasVoiceTranscript
+          ? "Voice note added to your draft."
+          : "Nothing was transcribed. Check your microphone and internet connection, then try again."
+      );
+    }
+  };
+
+  hasVoiceTranscript = false;
+  voiceFinalTranscript = "";
+  voiceNoteBaseDraft = contentInput.value;
+  setVoiceNoteStatus(
+    mustStayLocal
+      ? "Listening… Speech is processed on your device."
+      : "Listening… Browser dictation may send audio to an online service."
+  );
+  isRecordingVoiceNote = true;
+  voiceNoteBtn.setAttribute("aria-pressed", "true");
+  setVoiceNoteButtonLabel("Stop recording");
+  try {
+    speechRecognition.start();
+  } catch (error) {
+    isRecordingVoiceNote = false;
+    voiceNoteBtn.setAttribute("aria-pressed", "false");
+    setVoiceNoteButtonLabel("Record a voice note");
+    setVoiceNoteStatus(error?.message || "Could not start voice transcription.");
+  }
 });
 
 editorWrapEl?.addEventListener("dragover", (e) => {
@@ -2764,6 +3704,9 @@ toggleHybridCompareBtn?.addEventListener("click", () => {
   hybridCompareView.hidden = nextHidden;
   toggleHybridCompareBtn.setAttribute("aria-expanded", String(!nextHidden));
 });
+document.getElementById("usage-privacy-link")?.addEventListener("click", () => {
+  showView("privacy");
+});
 
 // === Live 3D Hero & Touchable Surface Controller ===
 function initTouchable3DSurfaces() {
@@ -2822,3 +3765,47 @@ function initTouchable3DSurfaces() {
 initTouchable3DSurfaces();
 
 document.getElementById("hero-demo-btn")?.addEventListener("click", () => openDemoModal(0));
+
+const chatMenuBtn = document.getElementById("chat-menu-btn");
+const chatMenuPopover = document.getElementById("chat-menu-popover");
+const chatRenameBtn = document.getElementById("chat-rename-btn");
+const chatDeleteBtn = document.getElementById("chat-delete-btn");
+
+function setChatMenuOpen(open) {
+  if (!chatMenuBtn || !chatMenuPopover) return;
+  chatMenuPopover.hidden = !open;
+  chatMenuBtn.setAttribute("aria-expanded", String(open));
+}
+
+chatMenuBtn?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setChatMenuOpen(chatMenuPopover.hidden);
+});
+
+chatMenuPopover?.addEventListener("click", () => {
+  setChatMenuOpen(false);
+});
+
+document.addEventListener("click", (e) => {
+  if (!chatMenuPopover?.hidden && !chatMenuPopover.contains(e.target) && e.target !== chatMenuBtn) {
+    setChatMenuOpen(false);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !chatMenuPopover?.hidden) {
+    setChatMenuOpen(false);
+    chatMenuBtn?.focus();
+  }
+});
+
+chatRenameBtn?.addEventListener("click", () => {
+  const titleInput = document.getElementById("note-title");
+  titleInput?.focus();
+  titleInput?.select();
+});
+
+chatDeleteBtn?.addEventListener("click", () => {
+  // Trigger the active chat's delete action in the sidebar
+  document.querySelector(".note-row.active .note-delete-btn")?.click();
+});

@@ -15,6 +15,10 @@ import {
   getNumber,
 } from "firebase/remote-config";
 import { QUIZ_RESPONSE_SCHEMA } from "./quiz.js";
+import { trimHistoryToInputQuota } from "./chat-store.js";
+
+export const ASSISTANT_SYSTEM_PROMPT =
+  "Use a calm, plain, direct tone. Reply in plain sentences. No emoji. No closing offers. Use bullet points only for three or more parallel items. Use bold emphasis sparingly.";
 
 const firebaseConfig = {
   apiKey: import.meta.env?.VITE_FIREBASE_API_KEY,
@@ -210,6 +214,7 @@ async function getBaseNanoSession(onProgress, allowDownload = false) {
     if (canStart) {
       cachedNanoSession = await LanguageModel.create({
         ...NANO_MODEL_OPTS,
+        systemPrompt: ASSISTANT_SYSTEM_PROMPT,
         monitor(m) {
           if (typeof onProgress === "function" && status !== "available") {
             m.addEventListener("downloadprogress", (e) => {
@@ -268,55 +273,45 @@ function raceWithAbort(promise, signal) {
  * @returns {string}
  */
 export function formatAIError(err, mode) {
+  console.error("[HybridNotes] AI request failed:", err);
+
   if (err?.name === "AbortError") {
     return "Generation cancelled. Your note is saved locally.";
   }
 
-  const msg = String(err?.message || err || "").toLowerCase();
+  const raw = String(err?.message || err || "");
+  const msg = raw.toLowerCase();
+  const code = raw.match(/\[(\d{3})/)?.[1] || "";
 
-  if (
-    msg.includes("429") ||
-    msg.includes("quota") ||
-    msg.includes("rate") ||
-    msg.includes("resource_exhausted")
-  ) {
-    return "Cloud is busy right now. Try again in a minute, or use on-device on desktop Chrome.";
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "You're offline. Your note is saved locally. Use on-device mode, or try again when connected.";
   }
-
-  if (
-    (typeof navigator !== "undefined" && navigator.onLine === false) ||
-    msg.includes("network") ||
-    msg.includes("failed to fetch") ||
-    msg.includes("offline")
-  ) {
-    return "Network connection failed. Your note is saved locally—try again when online, or use on-device on desktop Chrome.";
+  if (code === "429" || /resource_exhausted|quota exceeded|rate limit/.test(msg)) {
+    return "Cloud limit reached. Try again in a minute, or use on-device on desktop Chrome.";
   }
-
-  if (msg.includes("appcheck") || msg.includes("app-check") || msg.includes("403")) {
-    return "App Check verification failed. Reload the page or check your connection—your note is saved locally.";
+  if (code === "401" || code === "403" || /app.?check|permission_denied|api key not valid/.test(msg)) {
+    return `Cloud request was rejected (${code || "auth"}). Check App Check, the API key restrictions, and allowed domains in Firebase.`;
   }
-
-  if (msg.includes("timed out") || msg.includes("timeout")) {
+  if (code === "404" || /is not found|model.*not found/.test(msg)) {
+    return "Cloud model or API not found (404). Check that Firebase AI Logic is enabled for this project.";
+  }
+  if (/failed to fetch|networkerror|network request failed/.test(msg)) {
+    return "Couldn't reach the cloud service. Check your connection and any ad blocker.";
+  }
+  if (/timed out|timeout/.test(msg)) {
     return mode === "ONLY_ON_DEVICE"
-      ? "On-device Gemini Nano timed out. Try a shorter note or retry in a moment."
-      : "Cloud is busy right now. Try again in a minute, or use on-device on desktop Chrome.";
+      ? "On-device Gemini Nano timed out. Try a shorter note or retry."
+      : "The cloud request timed out. Try again.";
   }
-
-  if (
-    mode === "ONLY_ON_DEVICE" ||
-    msg.includes("on-device") ||
-    msg.includes("languagemodel") ||
-    msg.includes("unavailable")
-  ) {
-    return "Private mode needs desktop Chrome with Gemini Nano.";
+  if (mode === "ONLY_ON_DEVICE" || /languagemodel|on-device/.test(msg)) {
+    return "On-device Gemini Nano failed. Details are in the browser console.";
   }
-
-  return "Cloud is busy right now. Try again in a minute, or use on-device on desktop Chrome.";
+  return `Cloud request failed${code ? ` (code ${code})` : ""}. Details are in the browser console.`;
 }
 
 /**
  * Runs a prompt through Firebase AI Logic with optional AbortSignal support.
- * @param {{ prompt: string, mode?: keyof typeof models, onDownloadProgress?: (pct: number) => void, signal?: AbortSignal }} params
+ * @param {{ prompt: string, history?: Array<{ role: string, text: string }>, mode?: keyof typeof models, onDownloadProgress?: (pct: number) => void, signal?: AbortSignal }} params
  * @returns {Promise<{ text: string, source: "on-device" | "cloud", ms: number }>}
  */
 function withTimeout(promise, ms, message) {
@@ -327,46 +322,69 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function createMultimodalNanoSession() {
+async function createMultimodalNanoSession(initialPrompts) {
   if (typeof LanguageModel === "undefined" || !LanguageModel.create) {
     throw new Error("Chrome LanguageModel API is unavailable.");
   }
   return LanguageModel.create({
     expectedInputs: [{ type: "text", languages: ["en"] }, { type: "image" }],
     expectedOutputs: [{ type: "text", languages: ["en"] }],
+    systemPrompt: ASSISTANT_SYSTEM_PROMPT,
+    initialPrompts,
   });
 }
 
-async function runNativeOnDevice(prompt, image, signal, onDownloadProgress, onStatus, onStream, structuredOutput = null) {
+async function runNativeOnDevice(
+  prompt,
+  image,
+  history,
+  signal,
+  onDownloadProgress,
+  onStatus,
+  onStream,
+  structuredOutput = null
+) {
   if (typeof LanguageModel === "undefined" || !LanguageModel.create) {
     throw new Error("Chrome LanguageModel API is unavailable.");
   }
-  onStatus?.("Loading local Gemini Nano session…");
+  onStatus?.("Thinking on-device… preparing Gemini Nano.");
   let tempSession = null;
-  const session = image
-    ? await withTimeout(
-        createMultimodalNanoSession().then((s) => {
-          tempSession = s;
-          return s;
-        }),
-        45_000,
-        "On-device multimodal model timed out while loading."
-      )
-    : await withTimeout(
-        initOnDeviceModel(onDownloadProgress),
-        45_000,
-        "On-device model timed out while loading."
-      );
-  if (!session) {
+  const baseSession = await withTimeout(
+    initOnDeviceModel(onDownloadProgress),
+    45_000,
+    "On-device model timed out while loading."
+  );
+  if (!baseSession) {
     throw new Error("Chrome LanguageModel session unavailable.");
   }
+  const initialPrompts = trimHistoryToInputQuota(
+    history,
+    prompt,
+    baseSession.inputQuota,
+    ASSISTANT_SYSTEM_PROMPT
+  );
+  const session = await withTimeout(
+    (image
+      ? createMultimodalNanoSession(initialPrompts)
+      : LanguageModel.create({
+          ...NANO_MODEL_OPTS,
+          systemPrompt: ASSISTANT_SYSTEM_PROMPT,
+          initialPrompts,
+        })
+    ).then((createdSession) => {
+      tempSession = createdSession;
+      return createdSession;
+    }),
+    45_000,
+    "On-device model timed out while loading."
+  );
 
   const nanoInput = image?.blob
     ? [{ role: "user", content: [{ type: "text", value: prompt }, { type: "image", value: image.blob }] }]
     : prompt;
 
   try {
-    onStatus?.("Prompt is being processed on-device by Gemini Nano…");
+    onStatus?.("Thinking on-device… generating a response.");
     const promptOptions = { signal };
     if (
       structuredOutput &&
@@ -450,6 +468,7 @@ async function runNativeOnDevice(prompt, image, signal, onDownloadProgress, onSt
 
 export async function runAI({
   prompt,
+  history = [],
   image = null,
   mode = "PREFER_ON_DEVICE",
   onDownloadProgress,
@@ -474,6 +493,7 @@ export async function runAI({
         const text = await runNativeOnDevice(
           safePrompt,
           image,
+          history,
           signal,
           onDownloadProgress,
           onStatus,
@@ -539,11 +559,39 @@ export async function runAI({
   try {
     onStatus?.("Thinking & compiling response on Cloud Flash-Lite…");
     const clean = sanitizeForCloud(safePrompt);
-    const cloudPayload = image?.base64
-      ? [clean.sanitizedText, { inlineData: { data: image.base64, mimeType: image.mimeType || "image/png" } }]
-      : clean.sanitizedText;
+    const relevantHistory = history
+      .filter((message) => message && ["user", "assistant"].includes(message.role) && message.text)
+      .slice(-8)
+      .map((message) => {
+        const sanitized = sanitizeForCloud(message.text);
+        return {
+          role: message.role === "assistant" ? "model" : "user",
+          text: sanitized.sanitizedText,
+        };
+      });
+    const allSanitizedText = sanitizeForCloud(
+      [...relevantHistory.map((message) => message.text), safePrompt].join("\n")
+    );
+    const sanitizedHistory = relevantHistory.map((message) => ({
+      role: message.role,
+      parts: [{ text: message.text }],
+    }));
+    while (sanitizedHistory[0]?.role === "model") sanitizedHistory.shift();
+    const currentParts = [{ text: clean.sanitizedText }];
+    if (image?.base64) {
+      currentParts.push({
+        inlineData: {
+          data: image.base64,
+          mimeType: image.mimeType || "image/png",
+        },
+      });
+    }
+    const contents = [
+      ...sanitizedHistory,
+      { role: "user", parts: currentParts },
+    ];
     const result = await withTimeout(
-      raceWithAbort(effectiveCloudModel.generateContent(cloudPayload), signal),
+      raceWithAbort(effectiveCloudModel.generateContent({ contents }), signal),
       30_000,
       "Cloud request timed out. Please check your connection and try again."
     );
@@ -555,8 +603,8 @@ export async function runAI({
       text: response.text(),
       source,
       ms,
-      privacySummary: source === "cloud" ? clean.summary : "",
-      maskedCount: source === "cloud" ? clean.maskedCount : 0,
+      privacySummary: source === "cloud" ? allSanitizedText.summary : "",
+      maskedCount: source === "cloud" ? allSanitizedText.maskedCount : 0,
       sanitizedPrompt: source === "cloud" ? clean.sanitizedText : "",
     };
   } catch (err) {
@@ -570,7 +618,7 @@ export async function runAI({
  * @param {{ text: string, task: "summarize" | "todos", onProgress?: (step: string) => void, signal?: AbortSignal }} params
  * @returns {Promise<{ text: string, source: "on-device", ms: number, chunks: number }>}
  */
-export async function runChunkedOnDevice({ text, task, onProgress, signal }) {
+export async function runChunkedOnDevice({ text, task, history = [], onProgress, signal }) {
   const CHUNK_SIZE = 1200;
   const chunks = [];
   for (let i = 0; i < text.length; i += CHUNK_SIZE) {
@@ -590,7 +638,7 @@ export async function runChunkedOnDevice({ text, task, onProgress, signal }) {
       task === "todos"
         ? `Extract key study to-dos from this excerpt as concise bullets:\n\n${chunks[i]}`
         : `Summarize the key points from this excerpt in 2-3 concise bullets:\n\n${chunks[i]}`;
-    const res = await runAI({ prompt, mode: "ONLY_ON_DEVICE", signal });
+    const res = await runAI({ prompt, history, mode: "ONLY_ON_DEVICE", signal });
     partials.push(res.text.trim());
   }
 

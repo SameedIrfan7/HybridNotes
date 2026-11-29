@@ -8,11 +8,13 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test tests/router.test.mjs tests/study-loop.test.mjs tests/quiz.test.mjs tests/vision.test.mjs && npm run test:ui",
+    "test": "node --test tests/router.test.mjs tests/study-loop.test.mjs tests/quiz.test.mjs tests/vision.test.mjs tests/chat-store.test.mjs tests/backup.test.mjs && npm run test:ui",
     "test:ui": "playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "fake-indexeddb": "^6.2.8",
     "vite": "^8.3.6"
   },
   "dependencies": {

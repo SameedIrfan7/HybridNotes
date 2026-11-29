@@ -119,16 +119,16 @@ test("maps 429/quota errors to friendly message without raw details", () => {
   const msg = formatAIError(new Error("429 RESOURCE_EXHAUSTED quota exceeded"), "ONLY_IN_CLOUD");
   assert.equal(
     msg,
-    "Cloud is busy right now. Try again in a minute, or use on-device on desktop Chrome."
+    "Cloud limit reached. Try again in a minute, or use on-device on desktop Chrome."
   );
 });
 
 test("maps App Check 403 errors to friendly message", () => {
   const msg = formatAIError(new Error("AppCheck 403 Forbidden"), "ONLY_IN_CLOUD");
-  assert.match(msg, /App Check verification failed/i);
+  assert.match(msg, /Cloud request was rejected \(auth\)\. Check App Check/i);
 });
 
 test("maps Private/ONLY_ON_DEVICE unavailable errors clearly", () => {
   const msg = formatAIError(new Error("LanguageModel unavailable"), "ONLY_ON_DEVICE");
-  assert.equal(msg, "Private mode needs desktop Chrome with Gemini Nano.");
+  assert.equal(msg, "On-device Gemini Nano failed. Details are in the browser console.");
 });

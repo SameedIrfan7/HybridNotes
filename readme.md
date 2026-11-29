@@ -1,6 +1,6 @@
 # HybridNotes
 
-A **private-by-default, installable PWA** for AI study notes that routes prompts between **Chrome Built-in AI (Gemini Nano)** and **Gemini 3.5 Flash-Lite** through **Firebase AI Logic**. HybridNotes explains each routing decision, masks common sensitive identifiers before supported cloud requests, and stores chats, profile settings, and routing telemetry locally in `localStorage`.
+A **private-by-default, installable PWA** for AI study notes that routes prompts between **Chrome Built-in AI (Gemini Nano)** and **Gemini 3.5 Flash-Lite** through **Firebase AI Logic**. HybridNotes explains each routing decision, masks common sensitive identifiers before supported cloud requests, and stores chats and messages locally in IndexedDB. Profile settings and routing telemetry remain in `localStorage`.
 
 **Works fully offline after a one-time setup on supported desktop browsers.** This does not mean HybridNotes is completely independent of the internet: first-time model downloads, updates, and cloud-only tasks require connectivity.
 
@@ -13,11 +13,14 @@ A **private-by-default, installable PWA** for AI study notes that routes prompts
 - **Identifier masking**: Locally masks email addresses, recognizable phone numbers, and numeric sequences of six or more digits before a cloud request. The result shows a per-response masking summary.
 - **Long-note local processing**: Long Private or offline summaries and to-do extraction are split into 1,200-character chunks and processed one chunk at a time on-device.
 - **Interactive Quiz Me**: Parses generated multiple-choice questions, provides A-D answer controls, grading, explanations, and stores the resulting quiz scores in local statistics.
+- **Keyboard composer**: Press Enter to send a prompt or Shift+Enter to add a new line.
 - **Study Loop**: Incorrect quiz answers return as review cards the next day. Correct recall spaces the next review at 3, 7, then 14 days; missed reviews return the next day. Schedule and progress are stored with local notes.
-- **Local history and backup**: Notes, title, profile, tour state, and statistics persist in browser `localStorage`. Profile settings offer JSON export and a clear-data action.
+- **Local history and backup**: Chats and messages persist in IndexedDB; existing `localStorage` chats are migrated on first run. Profile settings, tour state, and statistics remain in `localStorage`, with JSON export and a clear-data action.
+- **Conversation context**: Requests include up to the latest eight messages from the active chat. Nano history is trimmed against its reported input quota; cloud context is identifier-masked before sending.
 - **Readable exports**: TXT, Markdown, and print/PDF exports include notes, AI responses, quiz answers and explanations, and due review cards.
 - **Routing telemetry opt-out**: Routing telemetry is local and enabled by default. It can be disabled or cleared from Profile settings.
 - **Image OCR**: Tesseract.js extracts printed text locally with an editable confirmation preview; images are not uploaded.
+- **Camera and voice notes**: Capture a photo for local OCR, or transcribe speech into the current draft with browser speech recognition. Speech recognition may use an online service provided by the browser.
 - **Installable PWA**: Includes a web app manifest, icons, and a service worker cache for the app shell. Firebase Hosting deployment rewrites app routes to `index.html`.
 - **Routing observability**: Displays the selected route, source, latency, privacy summary, and per-run reason. Stats estimate the UTF-8 size of note plus response text handled by on-device runs; they do not measure total network traffic or model-download data.
 
@@ -69,7 +72,7 @@ Thresholds are fetched from Firebase Remote Config with a default of 1,500 chara
 
 - Privacy mode and offline routing are application-level restrictions, not a guarantee that browser or network software has no telemetry.
 - Redaction is pattern-based and can miss names, addresses, alphanumeric IDs, or identifiers with unusual formats. It is not formal data-loss prevention.
-- `localStorage` is local to one browser profile and origin. It is not encrypted by HybridNotes, is not cross-device synced, and can be removed when browser data is cleared.
+- IndexedDB and `localStorage` are local to one browser profile and origin. They are not encrypted by HybridNotes, are not cross-device synced, and can be removed when browser data is cleared.
 - Nano availability depends on the browser, device, hardware support, model download state, and Chrome feature rollout. Mobile is treated as unavailable in the current implementation.
 - The PWA can cache the app shell, but remote Firebase responses require connectivity unless Nano is available.
 - The identifier-masking regex runs in JavaScript on the client before the cloud request; it is best-effort, not a substitute for a secure backend policy.
@@ -79,6 +82,7 @@ Thresholds are fetched from Firebase Remote Config with a default of 1,500 chara
 
 - `index.html` — Landing page, workspace UI, guided demo, profile, and telemetry dialogs
 - `src/ai.js` — Firebase setup, App Check, Remote Config, Nano Prompt API streaming, masking, and cloud execution
+- `src/chat-store.js` — IndexedDB chat/message persistence, legacy migration, and Nano history trimming
 - `src/router.js` — Pure routing decision engine
 - `src/main.js` — Chat state, intent detection, prompts, Quiz Me UI, Study Loop, JSON export, and statistics
 - `src/study-loop.js` — Local spaced-review scheduling and due-card selection
