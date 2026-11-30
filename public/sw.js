@@ -1,4 +1,4 @@
-const CACHE_NAME = "hybridnotes-v4";
+const CACHE_NAME = "hybridnotes-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -19,7 +19,7 @@ self.addEventListener("activate", (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+          keys.filter((k) => k.startsWith("hybridnotes-") && k !== CACHE_NAME).map((k) => caches.delete(k))
         )
       )
   );
@@ -31,7 +31,15 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/demo/")) return;
   if (event.request.mode === "navigate") {
-    event.respondWith(fetch(event.request).catch(() => caches.match("./index.html")));
+    event.respondWith(
+      fetch(event.request, { cache: "no-cache" }).then(async (response) => {
+        if (response.ok) {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put("./index.html", response.clone());
+        }
+        return response;
+      }).catch(() => caches.match("./index.html"))
+    );
     return;
   }
   if (url.pathname.startsWith("/firestore") || url.pathname.startsWith("/firebase")) return;
