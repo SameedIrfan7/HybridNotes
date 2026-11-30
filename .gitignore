@@ -34,3 +34,8 @@ test-results/
 *.njsproj
 *.sln
 *.sw?
+# Local demo production sources and recording tools
+/codex-launch-reference/
+/demo-video/
+/my-video/
+/scripts/record_screen.py
