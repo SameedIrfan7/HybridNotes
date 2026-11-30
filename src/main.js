@@ -1,3 +1,5 @@
+import { readEvidence, groundingInstruction } from "./evidence.js";
+import { attachSources, sourceDetails, confidencePicker, recordConfidenceAnswer, openLearningHub } from "./learning.js";
 import {
   runAI,
   initOnDeviceModel,
@@ -43,6 +45,8 @@ import {
 
 const NOTES_KEY = "hybridnotes_notes";
 const STATS_KEY = "hybridnotes_stats";
+const VIEW_KEY = "hybridnotes_active_view";
+const ACTIVE_NOTE_KEY = "hybridnotes_active_note";
 const TOUR_KEY = "hybridnotes_tour_done";
 const PROFILE_KEY = "hybridnotes_profile";
 const THEME_KEY = "hybridnotes_theme";
@@ -298,7 +302,8 @@ if (notes.length === 0) {
   notes = [blankChat];
   await createChat(blankChat);
 }
-activeId = notes[0]?.id || null;
+const previousNoteId = sessionStorage.getItem(ACTIVE_NOTE_KEY);
+activeId = notes.find((note) => note.id === previousNoteId)?.id || notes[0]?.id || null;
 let stats = loadStats();
 let profile = loadProfile();
 let maxOnDeviceChars = 1500;
@@ -442,7 +447,14 @@ function syncViewLayout() {
 }
 
 function showView(view, scrollTargetId = null) {
+  sessionStorage.setItem(VIEW_KEY, view === "settings" ? "workspace" : view);
   const isHome = view === "home";
+  if (!isHome) {
+    landingDemoVideo.pause();
+    demoFrame?.remove();
+    demoFrame = undefined;
+    if (useYouTubeDemo) landingDemoYouTubePlay.hidden = false;
+  }
   const isPrivacy = view === "privacy";
   const isSettings = view === "settings";
   const isWorkspace = view === "workspace" || isSettings;
@@ -495,9 +507,6 @@ function showView(view, scrollTargetId = null) {
   if (isWorkspace && !isSettings) {
     autoResizeEditor();
     scrollFeedToBottom();
-    if (!localStorage.getItem(TOUR_KEY)) {
-      openDemoModal(0);
-    }
   }
 }
 
@@ -513,6 +522,7 @@ function autoResizeEditor() {
 }
 
 function syncComposerSendButton() {
+  document.getElementById("try-sample-note").disabled = Boolean(pendingAttachment);
   runAiBtn.disabled =
     Boolean(activeAbortController) ||
     !(contentInput.value.trim() || (pendingAttachment && !pendingAttachment.displayOnly));
@@ -535,7 +545,7 @@ function selectTask(task) {
     btn.classList.toggle("active", isSelected);
     btn.setAttribute("aria-checked", String(isSelected));
   });
-  document.querySelectorAll(".chat-empty-action").forEach((button) => {
+  document.querySelectorAll(".quick-study-task").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.task === task));
   });
   updateSelectedChip();
@@ -739,10 +749,10 @@ function renderStats() {
   const cloudMedian = getMedian(stats.cloudDurationsMs);
   const estimatedKb = (stats.estimatedTextBytes / 1024).toFixed(1);
 
-  statsSummaryEl.textContent = `${onPct}% on-device · an estimated ${stats.cloudCallsAvoided} cloud calls avoided · ~${estimatedKb} KB text`;
+  statsSummaryEl.textContent = !total ? "No runs yet" : `${onPct}% on-device · an estimated ${stats.cloudCallsAvoided} cloud calls avoided · ~${estimatedKb} KB text`;
   statsSummaryEl.title =
     "Estimated UTF-8 size of note and response text for on-device runs; not total network usage.";
-  if (sidebarOnDevicePct) sidebarOnDevicePct.textContent = `${onPct}%`;
+  if (sidebarOnDevicePct) sidebarOnDevicePct.textContent = total ? `${onPct}%` : "No runs yet";
   statOnDeviceMeta.textContent = `${stats.onDeviceCount} local`;
   statCloudMeta.textContent = `${stats.cloudCount} cloud`;
   statOnDeviceBar.style.width = `${onPct}%`;
@@ -824,8 +834,6 @@ function renderStats() {
   }
 }
 
-const GEMINI_SPARKLE_SVG =
-  '<svg class="inline-logo" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c.4 5.2 4.8 9.6 10 10-5.2.4-9.6 4.8-10 10-.4-5.2-4.8-9.6-10-10 5.2-.4 9.6-4.8 10-10z"/></svg>';
 const DEVICE_CHIP_SVG =
   '<svg class="inline-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>';
 
@@ -858,6 +866,14 @@ async function refreshNanoStatus() {
     }
   }
 
+  const composerStatus = document.getElementById("composer-nano-status");
+  composerStatus.classList.toggle("is-ready", status === "available");
+  composerStatus.textContent = {
+    available: "Offline AI ready",
+    downloadable: "Offline AI setup required",
+    downloading: "Downloading offline AI…",
+  }[status] || "Offline AI unavailable on this device";
+
   const nanoOpt = document.querySelector('.model-opt[data-model="nano"] span');
   if (nanoOpt) {
     nanoOpt.textContent =
@@ -889,6 +905,10 @@ function openNanoDownloadModal() {
 }
 
 nanoStatusPill?.addEventListener("click", openNanoDownloadModal);
+document.getElementById("composer-nano-status").addEventListener("click", () => {
+  if (lastNanoStatus === "available") void openOfflineReadiness();
+  else openNanoDownloadModal();
+});
 profileNanoStatusPill?.addEventListener("click", openNanoDownloadModal);
 nanoDlClose?.addEventListener("click", () => nanoDownloadModal?.close());
 nanoHelpClose?.addEventListener("click", () => nanoHelpModal?.close());
@@ -919,13 +939,28 @@ nanoDownloadModal?.addEventListener("click", (e) => {
 });
 
 nanoDlConfirm?.addEventListener("click", async () => {
+  if (!navigator.onLine) {
+    nanoDlStatusText.textContent = "Connect to the internet before downloading Offline AI.";
+    return;
+  }
   nanoDlConfirm.disabled = true;
-  nanoDlConfirm.textContent = "Downloading…";
+  nanoDlConfirm.textContent = "Preparing download…";
   nanoDlProgressWrap.hidden = false;
-  nanoDlStatusText.textContent = "Downloading Gemini Nano locally…";
+  nanoDlPct.textContent = "Preparing…";
+  nanoDlBar.style.width = "0%";
+  nanoDlStatusText.textContent = "Chrome is preparing Gemini Nano. This can take a few minutes before progress appears.";
+  let progressSeen = false;
+  const progressWatchdog = setTimeout(() => {
+    if (!progressSeen) {
+      nanoDlPct.textContent = "Preparing…";
+      nanoDlStatusText.textContent = "Still preparing the model. Keep this tab open; Cloud Flash remains available while Nano is unavailable.";
+    }
+  }, 2500);
   try {
     await initOnDeviceModel(
       (pct) => {
+        progressSeen = true;
+        nanoDlConfirm.textContent = `Downloading… ${pct}%`;
         nanoDlPct.textContent = `${pct}%`;
         nanoDlBar.style.width = `${pct}%`;
       },
@@ -937,10 +972,13 @@ nanoDlConfirm?.addEventListener("click", async () => {
     await refreshNanoStatus();
     setTimeout(() => nanoDownloadModal?.close(), 800);
   } catch (err) {
+    clearTimeout(progressWatchdog);
     nanoDlStatusText.textContent = err?.message || "Download failed or cancelled.";
     nanoDlConfirm.disabled = false;
     nanoDlConfirm.textContent = "Retry Download";
     await refreshNanoStatus();
+  } finally {
+    clearTimeout(progressWatchdog);
   }
 });
 
@@ -951,7 +989,7 @@ function getActiveNote() {
 function removeEmptyChat(chatId) {
   if (!chatId) return false;
   const chat = notes.find((note) => note.id === chatId);
-  if (!chat || chat.messages.length !== 0) return false;
+  if (!chat || chat.messages.length !== 0 || chat.draft?.trim()) return false;
 
   notes = notes.filter((note) => note.id !== chatId);
   if (activeId === chatId) activeId = notes[0]?.id || null;
@@ -962,7 +1000,7 @@ function removeEmptyChat(chatId) {
   return true;
 }
 
-// --- Delete chat, retry, and screen-reader announcements (start) ---
+// --- Delete note, retry, and screen-reader announcements (start) ---
 const TRASH_SVG =
   '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h12M8 6V4.5A1.5 1.5 0 019.5 3h1A1.5 1.5 0 0112 4.5V6m-6.5 0l.7 9.2a1.5 1.5 0 001.5 1.3h4.6a1.5 1.5 0 001.5-1.3L14.5 6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -993,11 +1031,11 @@ function ensureDeleteChatDialog() {
   dialog.setAttribute("aria-labelledby", "delete-chat-title");
   dialog.innerHTML = `
     <form method="dialog" class="settings-dialog-content">
-      <h2 id="delete-chat-title">Delete this chat?</h2>
+      <h2 id="delete-chat-title">Delete this note?</h2>
       <p id="delete-chat-text"></p>
       <div class="settings-dialog-actions">
         <button type="submit" value="cancel" id="delete-chat-cancel" class="data-button data-button-secondary">Cancel</button>
-        <button type="submit" value="delete" id="delete-chat-confirm" class="data-button data-button-danger">Delete chat</button>
+        <button type="submit" value="delete" id="delete-chat-confirm" class="data-button data-button-danger">Delete note</button>
       </div>
     </form>`;
   dialog.addEventListener("close", () => {
@@ -1052,7 +1090,7 @@ async function deleteChatById(chatId) {
   if (notes.length === 0) notes.push(createNote({ isPrivate: profile.defaultPrivate }));
   if (wasActive || !notes.some((note) => note.id === activeId)) activeId = notes[0].id;
   renderAll();
-  announce("Chat deleted.");
+  announce("Note deleted.");
   await flushChatSave();
 }
 
@@ -1107,7 +1145,7 @@ async function retryMessage(assistantMessageId, { forceCloud = false } = {}) {
     if (forceCloud) selectModel(previousModel);
   }
 }
-// --- Delete chat, retry, and screen-reader announcements (end) ---
+// --- Delete note, retry, and screen-reader announcements (end) ---
 
 function renderSidebar() {
   noteListEl.innerHTML = "";
@@ -1123,7 +1161,7 @@ function renderSidebar() {
   if (visibleNotes.length === 0) {
     const emptyLi = document.createElement("li");
     emptyLi.className = "note-empty-search";
-    emptyLi.textContent = "No matching chats found.";
+    emptyLi.textContent = "No matching notes found.";
     noteListEl.appendChild(emptyLi);
     return;
   }
@@ -1164,8 +1202,8 @@ function renderSidebar() {
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
     deleteBtn.className = "note-delete-btn";
-    deleteBtn.title = "Delete chat";
-    deleteBtn.setAttribute("aria-label", `Delete chat: ${note.title.trim() || DEFAULT_TITLE}`);
+    deleteBtn.title = "Delete note";
+    deleteBtn.setAttribute("aria-label", `Delete note: ${note.title.trim() || DEFAULT_TITLE}`);
     deleteBtn.innerHTML = TRASH_SVG;
     deleteBtn.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -1273,56 +1311,26 @@ imagePreviewDialog?.addEventListener("close", () => {
   }, delay);
 });
 
-function renderThread() {
+const quizPositions = new WeakMap();
+
+function renderThread({ focusQuiz = null } = {}) {
   const chat = getActiveNote();
   chatThreadEl.innerHTML = "";
+  resultsFeed.classList.toggle("is-empty", !chat?.messages.length);
+  document.getElementById("try-sample-note").hidden = Boolean(chat?.messages.length);
   if (!chat || chat.messages.length === 0) {
     const empty = document.createElement("div");
     empty.className = "chat-empty";
-    const kicker = document.createElement("span");
-    kicker.className = "chat-empty-kicker";
-    kicker.textContent = "START WITH A STUDY TASK";
-    const h3 = document.createElement("h3");
-    h3.textContent = "What are you studying?";
-    const p = document.createElement("p");
-    p.textContent =
-      "Paste your notes below, then choose a task.";
-    const actions = document.createElement("div");
-    actions.className = "chat-empty-actions";
-    const quickTasks = [
-      ["summarize", "Summarize", "Find the main ideas in your notes."],
-      ["quiz", "Quiz me", "Turn notes into questions to practise."],
-      ["todos", "Make a to-do list", "Pull out study tasks and next steps."],
-    ];
-    for (const [index, [task, title, description]] of quickTasks.entries()) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "chat-empty-action";
-      button.setAttribute("aria-pressed", String(selectedTask === task));
-      const number = document.createElement("span");
-      number.className = "chat-empty-action-number";
-      number.textContent = String(index + 1).padStart(2, "0");
-      const label = document.createElement("strong");
-      label.textContent = title;
-      const detail = document.createElement("span");
-      detail.textContent = description;
-      button.append(number, label, detail);
-      button.addEventListener("click", () => {
-        selectTask(task);
-        contentInput.focus();
-      });
-      button.dataset.task = task;
-      actions.appendChild(button);
-    }
-    empty.append(kicker, h3, p, actions);
-    if (!localStorage.getItem(TOUR_KEY)) {
-      const demoBtn = document.createElement("button");
-      demoBtn.type = "button";
-      demoBtn.className = "pill-btn btn-ghost chat-empty-btn";
-      demoBtn.textContent = "Watch 15s Quick Demo →";
-      demoBtn.addEventListener("click", () => openDemoModal(0));
-      empty.appendChild(demoBtn);
-    }
+    const heading = document.createElement("h3");
+    heading.textContent = "What are you studying?";
+    const intro = document.createElement("p");
+    intro.textContent = "Paste your notes or add a file to get started.";
+    const demo = document.createElement("button");
+    demo.type = "button";
+    demo.className = "pill-btn btn-ghost chat-empty-btn";
+    demo.textContent = "Watch quick demo";
+    demo.addEventListener("click", () => openDemoModal(0));
+    empty.append(heading, intro, demo);
     chatThreadEl.appendChild(empty);
     return;
   }
@@ -1413,127 +1421,145 @@ function renderThread() {
       const card = document.createElement("article");
       card.className = "result-card chat-msg-ai";
 
-      const header = document.createElement("div");
-      header.className = "result-header";
-
-      const badges = document.createElement("div");
-      badges.className = "result-badges";
-
-      const routeB = document.createElement("span");
-      routeB.className = `badge ${msg.badgeClass || "badge-on-device"}`;
-      const showSparkle = msg.badgeText === "Gemini Nano" || msg.badgeText === "Gemini 3.5 Flash-Lite" || msg.badgeText === "On-device" || msg.badgeText === "Cloud" || msg.badgeText === "Running...";
-      routeB.innerHTML = showSparkle
-        ? `${GEMINI_SPARKLE_SVG}<span>${msg.badgeText || "On-device"}</span>`
-        : (msg.badgeText || "On-device");
-      badges.appendChild(routeB);
-
-      if (msg.privacySummary) {
-        const privB = document.createElement("span");
-        privB.className = "badge badge-sanitized";
-        privB.textContent = msg.privacySummary;
-        badges.appendChild(privB);
+      const hasRouteDetails = Boolean((msg.reason && !msg.hideReason) || msg.privacySummary || msg.accuracyNote);
+      const metadata = document.createElement(hasRouteDetails ? "details" : "div");
+      metadata.className = "response-routing";
+      const routeLine = document.createElement(hasRouteDetails ? "summary" : "div");
+      routeLine.className = "response-route-line";
+      const routeLabel = document.createElement("span");
+      routeLabel.textContent = msg.badgeText || "On-device";
+      routeLine.appendChild(routeLabel);
+      if (msg.latencyText) {
+        const latency = document.createElement("span");
+        latency.className = "response-latency mono";
+        latency.textContent = msg.latencyText;
+        routeLine.appendChild(latency);
       }
+      metadata.appendChild(routeLine);
 
-      const latency = document.createElement("span");
-      latency.className = "latency mono";
-      latency.textContent = msg.latencyText || "";
-
-      header.append(badges, latency);
-
-      const reason = document.createElement("p");
-      reason.className = "route-reason";
-      reason.textContent = msg.reason || "";
-      reason.hidden = Boolean(msg.hideReason);
-      if (msg.accuracyNote) {
-        const accuracy = document.createElement("span");
-        accuracy.className = "accuracy-note";
-        accuracy.textContent = "On-device model · may be less accurate";
-        accuracy.title = "On-device models can be less accurate than cloud models.";
-        badges.appendChild(accuracy);
+      if (hasRouteDetails) {
+        for (const detail of [
+          !msg.hideReason && msg.reason,
+          msg.privacySummary,
+          msg.accuracyNote && "On-device models can be less accurate than cloud models.",
+        ]) {
+          if (!detail) continue;
+          const line = document.createElement("p");
+          line.textContent = detail;
+          metadata.appendChild(line);
+        }
       }
 
       if (Array.isArray(msg.quizItems) && msg.quizItems.length > 0) {
         const quizList = document.createElement("div");
         quizList.className = "quiz-list";
 
-        let answeredCount = 0;
-        let correctCount = 0;
+        const items = msg.quizItems;
+        const answeredCount = items.filter((item) => typeof item.selectedIndex === "number").length;
+        const correctCount = items.filter((item) => typeof item.selectedIndex === "number" && item.selectedIndex === item.answerIndex).length;
+        const reviewCount = items.filter((item) => item.review).length;
+        const firstUnanswered = items.findIndex((item) => typeof item.selectedIndex !== "number");
+        const position = quizPositions.get(msg) ?? (firstUnanswered < 0 ? items.length : firstUnanswered);
+        const item = items[position];
+        const showQuestion = (index) => {
+          quizPositions.set(msg, index);
+          renderThread({ focusQuiz: msg });
+        };
 
-        msg.quizItems.forEach((item, qIdx) => {
+        const progress = document.createElement("p");
+        progress.className = "quiz-score-bar mono";
+        progress.textContent = item
+          ? `Question ${position + 1} of ${items.length} · ${answeredCount} answered`
+          : `Quiz complete · ${correctCount} / ${items.length} correct`;
+        quizList.appendChild(progress);
+
+        if (item) {
           const qCard = document.createElement("div");
           qCard.className = "quiz-card";
-          qCard.style.setProperty("--stagger-i", String(qIdx));
 
-          const qTitle = document.createElement("p");
-          qTitle.className = "quiz-q";
-          qTitle.textContent = `${qIdx + 1}. ${item.q}`;
-          qCard.appendChild(qTitle);
+          const question = document.createElement("h3");
+          question.className = "quiz-q";
+          question.textContent = item.q;
+          qCard.appendChild(question);
 
-          const optsWrap = document.createElement("div");
-          optsWrap.className = "quiz-options";
-          const isAnswered = typeof item.selectedIndex === "number";
-          if (isAnswered) {
-            answeredCount += 1;
-            if (item.selectedIndex === item.answerIndex) correctCount += 1;
-          }
-
-          (item.options || []).forEach((optText, oIdx) => {
-            const optBtn = document.createElement("button");
-            optBtn.type = "button";
-            optBtn.className = "quiz-opt-btn";
-            optBtn.textContent = `${String.fromCharCode(65 + oIdx)}. ${optText}`;
-            optBtn.disabled = isAnswered;
-
-            if (isAnswered) {
-              if (oIdx === item.answerIndex) {
-                optBtn.classList.add("is-correct");
-              } else if (oIdx === item.selectedIndex) {
-                optBtn.classList.add("is-wrong");
-              }
+          const confidence = confidencePicker(item, () => saveNotes());
+          if (typeof item.selectedIndex !== "number") qCard.appendChild(confidence);
+          const options = document.createElement("div");
+          options.className = "quiz-options";
+          const answered = typeof item.selectedIndex === "number";
+          item.options.forEach((answer, index) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "quiz-opt-btn";
+            button.textContent = `${String.fromCharCode(65 + index)}. ${answer}`;
+            button.disabled = answered;
+            if (answered && index === item.answerIndex) button.classList.add("is-correct");
+            if (answered && index === item.selectedIndex && index !== item.answerIndex) {
+              button.classList.add("is-wrong");
             }
-
-            optBtn.addEventListener("click", () => {
-              item.selectedIndex = oIdx;
-              if (oIdx !== item.answerIndex && !item.review) {
-                scheduleMissedQuizItem(item);
+            button.addEventListener("click", () => {
+              if (!item.confidence) {
+                confidence.focus();
+                return;
               }
+              recordConfidenceAnswer(item, index);
               saveNotes();
-              renderThread();
+              showQuestion(position);
             });
-            optsWrap.appendChild(optBtn);
+            options.appendChild(button);
           });
+          qCard.appendChild(options);
 
-          qCard.appendChild(optsWrap);
-
-          if (isAnswered) {
-            const fb = document.createElement("p");
-            const gotIt = item.selectedIndex === item.answerIndex;
-            fb.className = `quiz-feedback ${gotIt ? "correct" : "wrong"}`;
-            const reviewNote =
-              !gotIt && item.review?.reviews === 0
-                ? ` Added to Study Loop · due ${formatReviewDate(item.review.dueAt)}.`
-                : "";
-            fb.textContent = `${gotIt ? "✓ Correct!" : `✗ Incorrect — Answer: ${String.fromCharCode(65 + item.answerIndex)}.`} ${item.explanation || ""}${reviewNote}`;
-            qCard.appendChild(fb);
+          if (answered) {
+            const correct = item.selectedIndex === item.answerIndex;
+            const feedback = document.createElement("p");
+            feedback.className = `quiz-feedback ${correct ? "correct" : "wrong"}`;
+            feedback.setAttribute("role", "status");
+            feedback.textContent = item.explanation || `Correct answer: ${item.options[item.answerIndex]}.`;
+            qCard.appendChild(feedback);
+            qCard.appendChild(sourceDetails(item));
+            if (!correct && item.review) {
+              const review = document.createElement("p");
+              review.className = "quiz-review-date";
+              review.textContent = `Study Loop review · ${formatReviewDate(item.review.dueAt)}`;
+              qCard.appendChild(review);
+            }
           }
-
           quizList.appendChild(qCard);
-        });
-
-        const scoreBar = document.createElement("div");
-        scoreBar.className = "quiz-score-bar mono";
-        scoreBar.textContent = `Score: ${correctCount} / ${msg.quizItems.length} (${answeredCount} answered)`;
-        quizList.appendChild(scoreBar);
-
-        if (answeredCount === msg.quizItems.length && msg.quizItems.length > 0) {
-          const peakBanner = document.createElement("div");
-          peakBanner.className = "peak-end-banner";
-          const perfect = correctCount === msg.quizItems.length;
-          peakBanner.innerHTML = `<span>${perfect ? "Perfect score!" : "Quiz complete!"} ${correctCount} / ${msg.quizItems.length}</span><span class="mono">${perfect ? "100% mastered" : "Missed cards saved to Study Loop"}</span>`;
-          quizList.appendChild(peakBanner);
+        } else {
+          progress.textContent += ` · ${reviewCount} added to Study Loop`;
         }
 
-        card.append(header, reason, quizList);
+        const navigation = document.createElement("div");
+        navigation.className = "quiz-navigation";
+        const previous = document.createElement("button");
+        previous.type = "button";
+        previous.className = "pill-btn btn-ghost";
+        previous.textContent = item ? "Previous question" : "Review answers";
+        previous.disabled = position === 0;
+        previous.addEventListener("click", () => showQuestion(item ? position - 1 : 0));
+        navigation.appendChild(previous);
+        if (item) {
+          const next = document.createElement("button");
+          next.type = "button";
+          next.className = "pill-btn btn-primary";
+          next.textContent = position === items.length - 1 ? "See results" : "Next question";
+          next.disabled = typeof item.selectedIndex !== "number";
+          next.addEventListener("click", () => showQuestion(position + 1));
+          navigation.appendChild(next);
+        }
+        quizList.appendChild(navigation);
+        if (focusQuiz === msg) {
+          const feedback = quizList.querySelector(".quiz-feedback");
+          const focusTarget = feedback || quizList.querySelector(".quiz-q") || progress;
+          focusTarget.tabIndex = -1;
+          requestAnimationFrame(() => {
+            if (feedback) navigation.scrollIntoView({ block: "nearest" });
+            focusTarget.focus({ preventScroll: Boolean(feedback) });
+          });
+        }
+
+        card.append(quizList, metadata);
       } else {
         const body = document.createElement("div");
         const isThinking = msg.badgeText === "Running...";
@@ -1543,7 +1569,13 @@ function renderThread() {
         } else {
           body.innerHTML = renderMarkdownSafe(msg.text || "");
         }
-        card.append(header, reason, body);
+        card.append(body);
+        for (const evidence of msg.evidence || []) {
+          const citation = sourceDetails(evidence);
+          citation.querySelector("summary").textContent = "View passage for: " + evidence.claim;
+          card.append(citation);
+        }
+        card.append(metadata);
         if (msg.badgeClass === "badge-cloud" && msg.sanitizedPrompt) {
           const proofWrap = document.createElement("div");
           proofWrap.className = "privacy-proof-wrap";
@@ -1633,12 +1665,13 @@ function renderThread() {
     }
   }
 
-  requestAnimationFrame(scrollFeedToBottom);
+  if (!focusQuiz) requestAnimationFrame(scrollFeedToBottom);
 }
 
 function renderEditor() {
   const note = getActiveNote();
   if (!note) return;
+  sessionStorage.setItem(ACTIVE_NOTE_KEY, note.id);
   titleInput.value = note.title;
   if (privateNoteLock) privateNoteLock.hidden = !note.isPrivate;
   contentInput.value = note.draft || "";
@@ -1664,11 +1697,20 @@ function formatReviewDate(timestamp) {
 function updateStudyLoopButton() {
   if (!studyLoopBtn || !studyLoopCountEl) return;
   const summary = getStudyLoopSummary(notes);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const nextReview = new Date(summary.nextDueAt);
+  const nextLabel = nextReview.toDateString() === tomorrow.toDateString()
+    ? "Next tomorrow"
+    : summary.upcoming && `Next ${formatReviewDate(summary.nextDueAt)}`;
   studyLoopCountEl.textContent = summary.due
     ? `${summary.due} due`
     : summary.upcoming
-      ? `${summary.upcoming} upcoming`
-      : "Start";
+      ? nextLabel
+      : "No reviews yet";
+  const reviewAction = document.getElementById("composer-review-btn");
+  reviewAction.hidden = !summary.due;
+  reviewAction.textContent = `Review ${summary.due} ${summary.due === 1 ? "card" : "cards"}`;
   studyLoopBtn.setAttribute(
     "aria-label",
     summary.due
@@ -1718,6 +1760,7 @@ function renderStudyReviewCard() {
   studyReviewNoteEl.textContent = entry.noteTitle;
   studyReviewQuestionEl.textContent = entry.item.q;
   studyReviewOptionsEl.replaceChildren();
+  studyReviewCardEl.querySelector(".source-evidence")?.remove();
   studyReviewFeedbackEl.hidden = true;
   studyReviewFeedbackEl.className = "quiz-feedback";
   studyReviewNextBtn.hidden = true;
@@ -1736,6 +1779,7 @@ function answerStudyReview(entry, selectedIndex) {
   if (studyReviewNextBtn.hidden === false) return;
 
   const remembered = selectedIndex === entry.item.answerIndex;
+  entry.item.lastAttempt = { correct: remembered, at: Date.now() };
   const review = recordReviewOutcome(entry.item, remembered);
   Array.from(studyReviewOptionsEl.children).forEach((button, optionIndex) => {
     button.disabled = true;
@@ -1748,6 +1792,7 @@ function answerStudyReview(entry, selectedIndex) {
     ? `Correct. Next review: ${formatReviewDate(review.dueAt)}. ${entry.item.explanation || ""}`
     : `Not quite. This card is scheduled again for ${formatReviewDate(review.dueAt)}. ${entry.item.explanation || ""}`;
   studyReviewFeedbackEl.hidden = false;
+  studyReviewCardEl.appendChild(sourceDetails(entry.item));
   studyReviewNextBtn.textContent =
     studyReviewIndex === studyReviewQueue.length - 1 ? "Finish review" : "Next card";
   studyReviewNextBtn.hidden = false;
@@ -1855,14 +1900,13 @@ const offlineReadinessModal = document.getElementById("offline-readiness-modal")
 const offlineReadinessOpen = document.getElementById("offline-readiness-open");
 const offlineReadinessClose = document.getElementById("offline-readiness-close");
 
-offlineReadinessOpen?.addEventListener("click", async () => {
+async function openOfflineReadiness() {
   const modal = offlineReadinessModal;
   if (!modal) return;
   modal.showModal();
   const status = await getOnDeviceStatus();
   document.getElementById("offline-nano-status").textContent =
     status === "available" ? "Ready" : status === "downloadable" ? "Downloadable" : status;
-  const storage = await getStorageInfo();
   await requestPersistentStorage();
   const refreshed = await getStorageInfo();
   const fmt = (bytes) => bytes ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : "0 MB";
@@ -1872,7 +1916,8 @@ offlineReadinessOpen?.addEventListener("click", async () => {
     isAppOffline()
       ? "You are offline. Only locally ready components and cached app features are available."
       : "Review what can continue offline after setup.";
-});
+}
+offlineReadinessOpen?.addEventListener("click", openOfflineReadiness);
 offlineReadinessClose?.addEventListener("click", () => offlineReadinessModal?.close());
 
 const HYBRIDNOTES_SELF_CONTEXT =
@@ -1916,7 +1961,7 @@ function buildPrompt(task, text) {
     case "summarize":
       return `${appPrefix}${stylePrefix}Summarize these study notes clearly in 3-4 bullet points:\n\n${text}`;
     case "quiz": {
-      return `${stylePrefix}Create 3-4 multiple-choice quiz questions based ONLY on the study material below. Return exactly this JSON shape with no markdown or extra text: {"questions":[{"question":"Question text?","options":["Option A","Option B","Option C","Option D"],"answerIndex":0,"explanation":"Short 1-sentence explanation."}]}\n\nMaterial:\n${text}`;
+      return `${stylePrefix}For each question include sourceQuote containing an exact supporting passage copied from the material and concept containing a short topic name. Create 3-4 multiple-choice quiz questions based ONLY on the study material below. Return exactly this JSON shape with no markdown or extra text: {"questions":[{"question":"Question text?","options":["Option A","Option B","Option C","Option D"],"answerIndex":0,"explanation":"Short 1-sentence explanation.","sourceQuote":"Exact supporting passage","concept":"Topic name"}]}\n\nMaterial:\n${text}`;
     }
     case "grammar":
       return `${stylePrefix}Fix grammar and spelling in these study notes while keeping the meaning:\n\n${text}`;
@@ -1947,7 +1992,7 @@ function startRunTimer(aiMsg) {
     if (runTimerEl) runTimerEl.textContent = `${secs}s`;
     if (aiMsg) {
       aiMsg.latencyText = `${secs}s…`;
-      const latencyNodes = chatThreadEl.querySelectorAll(".latency");
+      const latencyNodes = chatThreadEl.querySelectorAll(".response-latency");
       const lastLatency = latencyNodes[latencyNodes.length - 1];
       if (lastLatency) lastLatency.textContent = `${secs}s…`;
     }
@@ -2035,6 +2080,8 @@ function parseQuizItems(rawText) {
       options: item.options,
       answerIndex: item.answerIndex,
       explanation: item.explanation,
+      sourceQuote: item.sourceQuote,
+      concept: item.concept,
     }));
   }
   return parseLegacyQuizText(rawText);
@@ -2229,8 +2276,8 @@ async function handleRun() {
       };
 
       const onStreamToken = (partial) => {
-        streamTarget = partial;
-        aiMsg.text = partial;
+        streamTarget = partial.split(/^EVIDENCE:/m)[0];
+        aiMsg.text = streamTarget;
         if (!streamRaf) {
           streamRaf = requestAnimationFrame(stepStream);
         }
@@ -2240,7 +2287,8 @@ async function handleRun() {
 
       try {
         const runQuizRequest = () => runAI({
-          prompt: buildPrompt(task, inputText),
+          noteId: chat.id,
+          prompt: buildPrompt(task, inputText) + (["chat", "ask", "summarize", "deep-analyze"].includes(task === "auto" ? inferAutoIntent(text) : task) ? groundingInstruction : ""),
           history,
           image: attachment && !attachment.displayOnly ? attachment : null,
           mode: route.mode,
@@ -2286,9 +2334,17 @@ async function handleRun() {
     aiMsg.reason = reasonText;
     aiMsg.text = res.text;
     const effectiveTask = task === "auto" ? inferAutoIntent(text) : task;
+    if (["chat", "ask", "summarize", "deep-analyze"].includes(effectiveTask)) {
+      const grounded = readEvidence(res.text, [text, ...history.filter(m => m.role === "user").map(m => m.text)]);
+      aiMsg.text = grounded.text;
+      aiMsg.evidence = res.evidence ?? grounded.evidence;
+    }
     if (effectiveTask === "quiz") {
       const parsedQuiz = parseQuizItems(res.text);
-      if (parsedQuiz) aiMsg.quizItems = parsedQuiz;
+      if (parsedQuiz) {
+        aiMsg.quizItems = attachSources(parsedQuiz, text);
+        if (!aiMsg.quizItems.length) aiMsg.text = "No questions could be linked to an exact passage in your notes. Try Quiz me with a longer passage of study material.";
+      }
     }
 
     if (task === "title" && res.text.trim()) {
@@ -2446,7 +2502,7 @@ modelOptBtns.forEach((btn) => {
 });
 
 document.addEventListener("click", (e) => {
-  if (!taskPopover.hidden && !taskPopover.contains(e.target) && e.target !== taskMenuBtn) {
+  if (!taskPopover.hidden && !taskPopover.contains(e.target) && !taskMenuBtn.contains(e.target)) {
     setPopoverOpen(false);
   }
   if (!addPopover.hidden && !addPopover.contains(e.target) && !addMenuBtn.contains(e.target)) {
@@ -2464,17 +2520,97 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-newNoteBtn.addEventListener("click", () => {
+function addNote(initial = {}) {
   const previousId = activeId;
-  const note = createNote({ isPrivate: profile.defaultPrivate });
+  const note = createNote({ isPrivate: profile.defaultPrivate, ...initial });
   notes.unshift(note);
   activeId = note.id;
-  if (previousId !== note.id) removeEmptyChat(previousId);
+  removeEmptyChat(previousId);
   saveNotes();
-  if (!homeView.hidden) showView("workspace");
-  else setDrawerOpen(false);
+  showView("workspace");
   renderAll();
+}
+
+newNoteBtn.addEventListener("click", () => {
+  addNote();
   contentInput.focus();
+});
+
+document.querySelectorAll(".quick-study-task").forEach((button) => {
+  button.addEventListener("click", () => {
+    const task = button.dataset.task;
+    selectTask(selectedTask === task ? "auto" : task);
+    contentInput.focus();
+  });
+});
+
+document.getElementById("try-sample-note").addEventListener("click", () => {
+  const title = "Cell biology sample";
+  const draft = "Mitochondria produce most of a cell's ATP during aerobic respiration. The electron transport chain in the inner mitochondrial membrane builds a proton gradient. ATP synthase uses that gradient to generate ATP.";
+  const note = getActiveNote();
+  if (note && !note.messages.length && !note.draft?.trim() && !pendingAttachment) {
+    Object.assign(note, { title, draft, autoTitled: false, updatedAt: Date.now() });
+    saveNotes();
+    renderAll();
+  } else {
+    addNote({ title, draft });
+  }
+  selectTask("quiz");
+  contentInput.focus();
+});
+
+document.getElementById("learning-hub-btn").addEventListener("click", () => {
+  openLearningHub({
+    getNotes: () => notes,
+    save: () => { saveNotes(); renderAll(); },
+    openNote: (id) => { activeId = id; showView("workspace"); renderAll(); },
+    review: (entries) => {
+      studyReviewQueue = entries;
+      studyReviewIndex = 0;
+      renderStudyReviewCard();
+      studyLoopModal.showModal();
+    },
+    generate: async (prompt, note, signal) => {
+      const route = decideRoute({ task: "ask", text: prompt, isPrivate: note.isPrivate, isOffline: isAppOffline(), maxOnDeviceChars });
+      if (route.blocked) throw new Error(route.reason);
+      if (selectedModel === "nano") route.mode = "ONLY_ON_DEVICE";
+      if (selectedModel === "cloud" && !note.isPrivate && !isAppOffline()) route.mode = "ONLY_IN_CLOUD";
+      return runAI({ prompt, mode: route.mode, signal });
+    },
+    localOnly: (note) => note.isPrivate || isAppOffline(),
+    readiness: getOnDeviceStatus,
+    persist: requestPersistentStorage,
+    flush: flushChatSave,
+  });
+});
+
+document.getElementById("composer-review-btn").addEventListener("click", () => openStudyLoop());
+
+const heroSampleOptions = document.getElementById("hero-sample-options");
+const heroSampleButtons = [...heroSampleOptions.querySelectorAll("button")];
+const heroSampleFeedback = document.getElementById("hero-sample-feedback");
+const heroSampleReset = document.getElementById("hero-sample-reset");
+const heroSampleHint = heroSampleFeedback.textContent;
+
+for (const option of heroSampleButtons) {
+  option.addEventListener("click", () => {
+    const correct = option.hasAttribute("data-correct");
+    heroSampleOptions.disabled = true;
+    heroSampleOptions.querySelector("[data-correct]").classList.add("is-correct");
+    if (!correct) option.classList.add("is-wrong");
+    heroSampleFeedback.textContent = correct
+      ? "Correct. Mitochondria produce most ATP during aerobic respiration."
+      : "Mitochondria produce most ATP. In a workspace quiz, this card would return tomorrow.";
+    heroSampleReset.hidden = false;
+    heroSampleReset.focus();
+  });
+}
+heroSampleReset.addEventListener("click", () => {
+  heroSampleOptions.disabled = false;
+  heroSampleButtons.forEach((button) => button.classList.remove("is-correct", "is-wrong"));
+  heroSampleFeedback.textContent = heroSampleHint;
+  heroSampleReset.hidden = true;
+  heroSampleButtons[0].focus();
 });
 
 resetStatsBtn.addEventListener("click", (e) => {
@@ -2558,9 +2694,7 @@ getMaxOnDeviceChars().then((val) => {
   maxOnDeviceChars = val;
   renderStats();
 });
-initOnDeviceModel()
-  .then(refreshNanoStatus)
-  .catch(refreshNanoStatus);
+
 refreshNanoStatus();
 
 function initScrollReveals() {
@@ -2594,14 +2728,14 @@ const DEMO_STEPS = [
     typed: "Photosynthesis turns sunlight, water, and CO2 into glucose and oxygen inside chloroplasts.",
     outBadge: "On-device",
     outBadgeClass: "badge-on-device",
-    outStat: "240 ms · prompt stays local",
+    outStat: "Example · prompt stays local",
     outText: "• Plants use sunlight + water + CO2 to make glucose.\n• Happens inside chloroplasts and releases oxygen.",
   },
   {
     badge: "Step 2 of 3",
-    title: "2. Pick any study tool with +",
-    desc: "Tap the + button to switch between Summaries, Quiz Me flashcards, To-dos, or Translate.",
-    pill: "+ → Quiz Me (Flashcards)",
+    title: "2. Choose a study task",
+    desc: "Choose Quiz me above the composer, or use the task menu for more options.",
+    pill: "Quiz me",
     inputLabel: "YOU PICK QUIZ ME",
     typed: "Newton's 2nd Law: Force equals mass times acceleration (F = m × a).",
     outBadge: "On-device",
@@ -2611,7 +2745,7 @@ const DEMO_STEPS = [
   },
   {
     badge: "Step 3 of 3",
-    title: "3. Your secrets stay protected",
+    title: "3. Choose how notes are processed",
     desc: "Turn on Private to lock notes on your phone, or let HybridNotes hide emails & IDs before cloud calls.",
     pill: "Identifier Masking",
     inputLabel: "BEFORE CLOUD CALL",
@@ -3027,7 +3161,64 @@ profileClearConfirmBtn?.addEventListener("click", async () => {
 
 initCarousel();
 initScrollReveals();
-showView("home");
+const landingDemo = document.getElementById("product-demo");
+const landingDemoVideo = document.getElementById("landing-demo-video");
+const landingDemoYouTubePlay = document.getElementById("landing-demo-youtube-play");
+const landingDemoYouTubeLink = document.getElementById("landing-demo-youtube-link");
+const demoChannelLink = document.getElementById("landing-demo-youtube-channel");
+let demoChannelUrl;
+try {
+  demoChannelUrl = new URL(import.meta.env.VITE_DEMO_YOUTUBE_CHANNEL_URL?.trim() || "");
+} catch {
+  // The channel link is optional.
+}
+if (
+  demoChannelUrl &&
+  ["https://www.youtube.com", "https://youtube.com"].includes(demoChannelUrl.origin) &&
+  /^\/(?:@[^/]+|(?:channel|c|user)\/[^/]+)\/?$/.test(demoChannelUrl.pathname)
+) {
+  demoChannelLink.href = `https://www.youtube.com${demoChannelUrl.pathname}`;
+  demoChannelLink.hidden = false;
+}
+const demoVideoId = import.meta.env.VITE_DEMO_YOUTUBE_ID?.trim();
+const useYouTubeDemo = /^[a-zA-Z0-9_-]{11}$/.test(demoVideoId || "");
+let demoFrame;
+
+if (useYouTubeDemo) {
+  landingDemoVideo.hidden = true;
+  landingDemoYouTubePlay.hidden = false;
+  landingDemoYouTubeLink.href = `https://www.youtube.com/watch?v=${demoVideoId}`;
+  landingDemoYouTubeLink.hidden = false;
+}
+
+function playLandingDemo() {
+  if (!useYouTubeDemo) {
+    landingDemoVideo.focus({ preventScroll: true });
+    void landingDemoVideo.play().catch(() => {});
+    return;
+  }
+
+  if (!demoFrame) {
+    demoFrame = document.createElement("iframe");
+    demoFrame.title = "HybridNotes product demo on YouTube";
+    demoFrame.src = `https://www.youtube-nocookie.com/embed/${demoVideoId}?autoplay=1`;
+    demoFrame.allow = "autoplay; encrypted-media; picture-in-picture";
+    demoFrame.allowFullscreen = true;
+    demoFrame.referrerPolicy = "strict-origin-when-cross-origin";
+    landingDemoYouTubePlay.after(demoFrame);
+    landingDemoYouTubePlay.hidden = true;
+  }
+  demoFrame.focus({ preventScroll: true });
+}
+
+landingDemoYouTubePlay.addEventListener("click", playLandingDemo);
+document.getElementById("hero-demo-btn").addEventListener("click", () => {
+  landingDemo.scrollIntoView();
+  playLandingDemo();
+});
+
+const savedView = sessionStorage.getItem(VIEW_KEY);
+showView(savedView === "workspace" || savedView === "privacy" ? savedView : "home");
 updateOfflineBanner();
 updateSelectedChip();
 renderAll();
@@ -3764,7 +3955,7 @@ function initTouchable3DSurfaces() {
 
 initTouchable3DSurfaces();
 
-document.getElementById("hero-demo-btn")?.addEventListener("click", () => openDemoModal(0));
+
 
 const chatMenuBtn = document.getElementById("chat-menu-btn");
 const chatMenuPopover = document.getElementById("chat-menu-popover");

@@ -1,21 +1,31 @@
 # HybridNotes
 
-A **private-by-default, installable PWA** for AI study notes that routes prompts between **Chrome Built-in AI (Gemini Nano)** and **Gemini 3.5 Flash-Lite** through **Firebase AI Logic**. HybridNotes explains each routing decision, masks common sensitive identifiers before supported cloud requests, and stores chats and messages locally in IndexedDB. Profile settings, quiz statistics, and routing telemetry remain in `localStorage`.
+Turn a lecture note into questions, inspect the passage behind an answer, and practise the concepts you missed. Notes and study progress stay in the browser. On supported Chrome profiles, Gemini Nano can generate text locally after setup. Cloud generation uses Firebase AI Logic with Gemini 3.5 Flash-Lite and asks for approval before sending.
 
-**Works fully offline after a one-time setup on supported desktop browsers.** This does not mean HybridNotes is completely independent of the internet: first-time model/OCR asset downloads, updates, and cloud-only tasks require connectivity.
+Regular answers, summaries and deep analyses can include expandable citations. HybridNotes displays a citation only when the quoted passage occurs in the supplied note or included user history and the claim appears in the answer. Exact matching checks the quotation. Students can open the passage to judge whether it supports the claim.
+
+The study planner groups weak questions within a note by concept. **Practise** starts a drill for that group. Local text requests reuse a Nano session within a note. Generating in a different note starts a separate conversation.
+
+## Landing-page video
+
+The landing page plays the bundled product demo by default. Set `VITE_DEMO_YOUTUBE_CHANNEL_URL` to show a separate channel link beside the player, even before the upload is published. To switch playback to YouTube, set `VITE_DEMO_YOUTUBE_ID` to the 11-character video ID from the published URL and rebuild. Leave embedding enabled for the upload. The page displays a local poster and loads the YouTube player only when a visitor chooses to play it.
 
 ## What works
 
 - **Automatic and manual routing**: Auto mode considers task type, note length, Private mode, offline state, and the Firebase Remote Config threshold. You can also force **Gemini Nano** or **Gemini 3.5 Flash-Lite** from the model menu.
 - **On-device desktop AI**: Uses Chrome's Prompt API (`LanguageModel`) for streaming Nano responses. Desktop users can opt in to the model download and manage persistent browser storage from the interface.
-- **Cloud fallback**: Preferring Nano does not block the request if Nano is unavailable or fails; compatible requests automatically mask sensitive data and fall back to cloud Flash-Lite.
+- **Cloud fallback**: Preferring Nano does not block the request if Nano is unavailable or fails; HybridNotes proposes a masked request to Flash-Lite. Review the outgoing prompt, included conversation and any image. Choose **Send to cloud** to continue or **Cancel** to stop.
 - **Private and offline locks**: Private mode and the offline toggle prevent any cloud requests. Cloud-only tasks such as Deep Analyze and Translate are refused in those modes.
 - **Identifier masking**: Locally masks email addresses, recognizable phone numbers, and numeric sequences of six or more digits before any cloud request (including conversation history). The result displays a per-response masking summary.
 - **Long-note local processing**: Long Private or offline summaries and to-do extractions are split into 1,200-character chunks and processed via Map-Reduce one chunk at a time on-device.
-- **Image OCR & Camera capture**: Uses Tesseract.js to extract printed text locally from uploaded images or live camera captures with an editable confirmation preview; images are never uploaded to the cloud.
+- **Image OCR & Camera capture**: Uses Tesseract.js to extract printed text locally from uploaded images or live camera captures with an editable confirmation preview; OCR runs locally. When an original image is included in a cloud request, its pixels are shown in the confirmation dialog and sent as-is after approval.
 - **Voice notes**: Transcribes speech directly into the current draft using browser speech recognition (note: browser speech recognition may rely on an online service provided by your browser vendor).
 - **Interactive Quiz Me & Structured Parsing**: Validates and parses structured multiple-choice questions (with legacy fallback parsing), provides A–D answer controls, immediate grading, explanations, and stores quiz scores in local statistics.
+- **Evidence-linked quizzes**: New quiz questions retain an exact supporting passage from the submitted notes, with a “View in my notes” evidence panel on the question and its review card.
+- **Confidence-aware review**: Students mark answers as Sure, Unsure, or Guessing. Confident mistakes return sooner, while uncertain answers and lucky guesses remain in the review queue.
 - **Spaced-Repetition Study Loop**: Incorrect quiz answers return as review cards the next day. Correct recall spaces the next review at 3, 7, and then 14 days; missed reviews reset to the next day. Schedule and progress are persisted alongside local notes.
+- **Study planner and Teach it back**: The planner turns due cards and weak concepts into a timed exam session. Students can type or dictate an explanation, receive note-grounded feedback and follow-up questions, and save the attempt with the note.
+- **Offline study packs**: A topic pack exports the note, questions, explanations, and review state as a local backup. The planner also checks browser storage persistence, cached app-shell readiness, and local Nano availability before travel.
 - **Local history, migration, and backup**: Chats and messages persist in IndexedDB; legacy `localStorage` chats are automatically migrated on first run. Profile settings, guided tour state, and statistics remain in `localStorage`, complete with full JSON export and a clear-data action.
 - **Context-aware conversations**: Requests include up to the latest eight messages from the active chat. On-device Nano history is dynamically trimmed against its reported input token quota; cloud context is identifier-masked before transmission.
 - **Readable exports**: TXT, Markdown, and print/PDF exports include notes, AI responses, quiz answers and explanations, and due review cards.
@@ -23,6 +33,32 @@ A **private-by-default, installable PWA** for AI study notes that routes prompts
 - **Routing telemetry opt-out**: Routing telemetry is strictly local and enabled by default. It can be inspected, disabled, or cleared from Profile settings.
 - **Installable PWA**: Includes a web app manifest, icons, and a service worker cache for the app shell. Firebase Hosting deployment rewrites app routes to `index.html`.
 - **Routing observability**: Displays the selected route, source, latency, privacy summary, and per-run reason. Stats estimate the UTF-8 byte size of note plus response text handled by on-device runs (excluding network overhead or model downloads).
+
+## Nano response benchmark
+
+The cold measurement includes creating a fresh text session and obtaining its first complete response. The warm measurement repeats the prompt in that session. Both exclude model download. The test profile below reported `unavailable` before generation.
+
+| Device | Chrome | Completed pairs | Median cold | Median warm |
+| --- | --- | ---: | ---: | ---: |
+| Windows, Intel Core i5-1245U | 158.0.8127.38, clean headless profile | 0 | Unavailable | Unavailable |
+
+To collect five measured pairs, open the local Vite development app on a Nano-ready Chrome profile and run the following in DevTools. Each pair starts with a new note ID. Record the CPU, Chrome version and medians alongside the sample count. A cold session here can still use a model already resident in memory.
+
+```js
+const { runAI } = await import("/src/ai.js");
+const samples = [];
+for (let i = 0; i < 5; i++) {
+  const request = { noteId: crypto.randomUUID(), mode: "ONLY_ON_DEVICE",
+    prompt: "In one short sentence, explain why cells need ATP." };
+  const cold = await runAI(request);
+  const warm = await runAI(request);
+  samples.push({ cold: cold.ms, warm: warm.ms });
+}
+const median = key => samples.map(row => row[key]).sort((a, b) => a - b)[2];
+console.table({ pairs: samples.length, coldMs: median("cold"), warmMs: median("warm") });
+```
+
+On pushes and pull requests, CI builds the production app, runs every Node unit suite including learning and chat synchronization, and runs the Chromium browser tests.
 
 ## System & Routing Architecture
 
@@ -99,7 +135,7 @@ flowchart TD
     
     K --> M{Nano available?}
     M -- Yes --> N[Trim history to quota & stream from Gemini Nano]
-    M -- No --> O[Mask identifiers in prompt + last 8 msgs, fallback to Flash-Lite]
+    M -- No --> O[Review masked request before Flash-Lite]
     
     E --> P{Long summary/to-dos?}
     P -- Yes --> Q[1,200-char Map-Reduce in Nano]
@@ -114,7 +150,7 @@ flowchart TD
 | Mode | Behavior |
 | --- | --- |
 | `ONLY_ON_DEVICE` | Uses Nano only. Enforced in Private/offline mode or when Nano is manually selected. Fails gracefully if Nano is unavailable. |
-| `PREFER_ON_DEVICE` | Uses Nano for short supported tasks, with an identifier-masked cloud fallback if Nano is unavailable or generation fails. |
+| `PREFER_ON_DEVICE` | Uses Nano for short supported tasks, with a user-approved, identifier-masked cloud fallback if Nano is unavailable or generation fails. |
 | `PREFER_IN_CLOUD` | Prefers Flash-Lite for longer supported tasks (with identifier masking applied). |
 | `ONLY_IN_CLOUD` | Uses Flash-Lite for Deep Analyze or Translate (blocked in Private or offline modes). |
 

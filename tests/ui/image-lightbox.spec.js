@@ -32,7 +32,7 @@ test("image thumbnails open a local lightbox and close with Escape, X, or backdr
     });
   }, imageDataUrl);
   await page.reload();
-  await page.locator("#nav-workspace-btn").click();
+  await expect(page.locator(".workspace")).toBeVisible();
 
   const thumbnail = page.getByRole("button", { name: "Open image: tiny.png" });
   const dialog = page.getByRole("dialog", { name: "Image preview" });

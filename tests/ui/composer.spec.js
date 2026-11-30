@@ -58,11 +58,12 @@ test("composer uses a centered surface, grows to six lines, and enables Send for
   const expectedColors = await page.evaluate(() => {
     const probe = document.createElement("span");
     document.body.appendChild(probe);
+    const workspace = document.querySelector(".workspace");
     const color = (token) => {
-      probe.style.backgroundColor = getComputedStyle(document.documentElement).getPropertyValue(token);
+      probe.style.backgroundColor = getComputedStyle(workspace).getPropertyValue(token);
       return getComputedStyle(probe).backgroundColor;
     };
-    const colors = { accent: color("--accent"), disabled: color("--red") };
+    const colors = { accent: color("--study-coral"), disabled: color("--red") };
     probe.remove();
     return colors;
   });
@@ -145,7 +146,7 @@ test("voice note transcription is inserted into the current draft", async ({ pag
     window.SpeechRecognition = MockSpeechRecognition;
   });
   await page.reload();
-  await page.locator("#nav-workspace-btn").click();
+  await expect(page.locator(".workspace")).toBeVisible();
   await page.locator("#note-content").fill("Biology lecture");
   await page.locator("#add-menu-btn").click();
   await page.locator("#voice-note-btn").click();

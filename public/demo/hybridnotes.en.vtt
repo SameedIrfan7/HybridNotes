@@ -1,0 +1,145 @@
+WEBVTT
+
+00:07.100 --> 00:11.580
+Imagine you're studying, your Wi-Fi drops, and suddenly your
+
+00:11.620 --> 00:12.900
+AI tool stops working.
+
+00:13.860 --> 00:16.220
+That's the problem I built HybridNotes.
+
+00:17.180 --> 00:20.140
+It's a study assistant that keeps your notes and
+
+00:20.220 --> 00:23.840
+review tools in your browser and can run supported
+
+00:23.880 --> 00:27.840
+AI tasks on your device when Gemini Nano is
+
+00:27.900 --> 00:28.340
+available.
+
+00:29.300 --> 00:30.780
+Let me show you how it works.
+
+00:31.740 --> 00:35.480
+Say I'm revising distributed systems, and I have a
+
+00:35.520 --> 00:37.560
+lecture slide about Raft.
+
+00:38.520 --> 00:40.340
+I add the slide to HybridNotes.
+
+00:41.300 --> 00:44.180
+It reads the printed text on my device and
+
+00:44.280 --> 00:46.700
+shows me a preview before anything goes into my
+
+00:46.740 --> 00:46.960
+note.
+
+00:47.920 --> 00:50.720
+If it gets a word wrong, I can fix
+
+00:50.780 --> 00:51.360
+it right there.
+
+00:52.320 --> 00:55.160
+Then I insert the text and ask the assistant
+
+00:55.320 --> 00:56.280
+for a short summary.
+
+00:57.240 --> 00:59.941
+I can choose how the AI runs or leave
+
+00:59.981 --> 01:00.681
+it on auto.
+
+01:01.641 --> 01:04.981
+In auto mode, HybridNotes checks whether the task
+
+01:05.041 --> 01:07.281
+can run with the Gemini Nano on my device.
+
+01:08.241 --> 01:11.121
+If it can, I can use that supported task
+
+01:11.261 --> 01:12.841
+without an internet connection.
+
+01:13.141 --> 01:15.621
+When a task needs Gemini in the cloud, the
+
+01:15.701 --> 01:18.441
+app shows me the route and why it chose
+
+01:18.481 --> 01:18.641
+it.
+
+01:19.601 --> 01:23.621
+For supported cloud requests, it also masks common details
+
+01:23.661 --> 01:28.521
+such as email address, phone numbers, and numeric IDs,
+
+01:29.481 --> 01:30.761
+before sending the text.
+
+01:31.721 --> 01:35.021
+This example uses fictional information, so we can see
+
+01:35.061 --> 01:36.021
+the masking happen.
+
+01:36.981 --> 01:38.921
+Now we'll turn the Raft note into a quiz.
+
+01:39.601 --> 01:42.141
+I'm going to pick the wrong answer on purpose.
+
+01:43.101 --> 01:45.821
+HybridNotes explain the correct answer and puts that
+
+01:45.881 --> 01:47.901
+question in my study loop for tomorrow.
+
+01:48.861 --> 01:51.421
+When I review it later, the next review date
+
+01:52.381 --> 01:54.641
+adjusts based on how I do.
+
+01:55.601 --> 01:58.701
+That way, a missed question becomes something I actually
+
+01:58.741 --> 01:59.361
+come back to.
+
+02:00.321 --> 02:02.381
+My notes stay saved in the browser.
+
+02:03.141 --> 02:05.941
+I can export a note as markdown or take
+
+02:05.981 --> 02:07.561
+my flashcards into Anki.
+
+02:08.521 --> 02:11.041
+Even if the Wi-Fi goes down, I can still
+
+02:11.101 --> 02:14.541
+open my saved notes and practice my review cards.
+
+02:15.501 --> 02:19.161
+And with Gemini Nano setup, supported AI task can
+
+02:19.241 --> 02:20.261
+run on device too.
+
+02:21.221 --> 02:22.121
+That's HybridNotes,

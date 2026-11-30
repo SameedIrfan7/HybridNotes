@@ -9,7 +9,7 @@
     "setup:ocr": "node scripts/setup-ocr.mjs",
     "build": "node scripts/setup-ocr.mjs && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/router.test.mjs tests/study-loop.test.mjs tests/quiz.test.mjs tests/vision.test.mjs tests/chat-store.test.mjs tests/backup.test.mjs && npm run test:ui",
+    "test": "node --test \"tests/*.test.mjs\" && npm run test:ui",
     "test:ui": "playwright test"
   },
   "devDependencies": {

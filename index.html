@@ -111,108 +111,57 @@
       <div class="hn-hero-glow" aria-hidden="true"></div>
 
       <header class="hn-hero">
-        <div class="hn-badge-pill rise s2">
-          <span class="hn-dot" aria-hidden="true"></span>
-          <span>Open source · Apache-2.0</span>
+        <div class="study-hero-copy">
+          <div class="hn-badge-pill rise s2">
+            <span class="hn-dot" aria-hidden="true"></span>
+            <span>Open source · Apache-2.0</span>
+          </div>
+          <h1 class="hn-h1">Study notes that work <span>without Wi&#8209;Fi.</span></h1>
+          <p class="hn-sub">Take notes, quiz yourself and revisit missed answers. Offline AI requires a supported device and setup.</p>
+          <div class="hn-cta-row">
+            <button id="launch-workspace-btn" type="button" class="hn-btn hn-btn-coral">Start studying</button>
+            <button id="hero-demo-btn" type="button" class="hn-link-btn">Watch product demo</button>
+          </div>
         </div>
-        <h1 class="hn-h1 rise s3">
-          Study notes that work <span>without Wi&#8209;Fi.</span>
-        </h1>
-        <p class="hn-sub rise s4">
-          Save notes, quiz yourself and review on a schedule. Supported tasks can run on your device when Gemini Nano is available; cloud tasks mask common identifiers first.
-        </p>
-        <div class="hn-cta-row rise s5">
-          <button id="launch-workspace-btn" type="button" class="hn-btn hn-btn-coral cta">
-            Start studying — free
-          </button>
-          <button id="hero-demo-btn" type="button" class="hn-link-btn">
-            Watch 15s demo →
-          </button>
-        </div>
+        <section class="hero-study-sample" aria-labelledby="hero-sample-heading">
+          <h2 id="hero-sample-heading">Try a sample quiz</h2>
+          <p><strong>Cell biology</strong> · Mitochondria produce most of a cell&#8217;s ATP during aerobic respiration.</p>
+          <fieldset id="hero-sample-options">
+            <legend>Which structure produces most of the ATP?</legend>
+            <button type="button">Nucleus</button>
+            <button type="button" data-correct>Mitochondrion</button>
+            <button type="button">Ribosome</button>
+          </fieldset>
+          <p id="hero-sample-feedback" role="status">Missed questions return in Study Loop the next day.</p>
+          <button id="hero-sample-reset" class="hn-link-btn" type="button" hidden>Try again</button>
+        </section>
       </header>
 
-      <section class="hn-stage" aria-label="Sample workspace preview">
-        <div class="hn-cube-wrap bob" aria-hidden="true">
-          <div class="cube">
-            <div class="face f1">Notes</div>
-            <div class="face f2">Quiz</div>
-            <div class="face f3">Offline</div>
-            <div class="face f4">Private</div>
-            <div class="face f5">Loop</div>
-            <div class="face f6">Anki</div>
+      <section id="product-demo" class="landing-demo" aria-labelledby="product-demo-title">
+        <header class="landing-demo-heading">
+          <h2 id="product-demo-title" class="hn-h2" tabindex="-1">See HybridNotes in action</h2>
+          <div class="hn-cube-wrap bob" aria-hidden="true">
+            <div class="cube">
+              <div class="face f1">Notes</div>
+              <div class="face f2">Quiz</div>
+              <div class="face f3">Offline</div>
+              <div class="face f4">Private</div>
+              <div class="face f5">Loop</div>
+              <div class="face f6">Anki</div>
+            </div>
           </div>
+        </header>
+        <div id="landing-demo-player" class="landing-demo-player">
+          <video id="landing-demo-video" controls playsinline preload="none" poster="/demo/hybridnotes.jpg" aria-label="HybridNotes product demo">
+            <source src="/demo/hybridnotes.mp4" type="video/mp4" />
+            <track kind="captions" src="/demo/hybridnotes.en.vtt" srclang="en" label="English" />
+            <a href="/demo/hybridnotes.mp4">Open the HybridNotes product demo</a>
+          </video>
+          <button id="landing-demo-youtube-play" type="button" hidden>Play on YouTube</button>
         </div>
-        <span class="chip hn-float-chip" aria-hidden="true">● Saved notes work offline</span>
-
-        <div class="hn-preview-window scroll">
-          <div class="hn-preview-bar">
-            <span class="hn-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="hn-status-pill">Sample preview · not a live request</span>
-          </div>
-          <div class="hn-preview-body">
-            <div class="hn-preview-nav" aria-hidden="true">
-              <div class="hn-nav-label">NOTES</div>
-              <div class="ni n1">Cell biology</div>
-              <div class="ni n2">Organic chemistry</div>
-              <div class="ni n3">World history</div>
-              <div class="ni n4">Calculus II</div>
-            </div>
-            <div class="hn-preview-main">
-              <div class="np p1">
-                <div class="hn-note-h">Cell biology</div>
-                <p class="hn-note-p">Mitochondria turn glucose into usable energy. Most ATP is produced during the electron transport chain, inside the inner membrane.</p>
-                <div class="hn-quiz-box">
-                  <div class="hn-quiz-tag">SAMPLE · QUIZ ME</div>
-                  <div class="hn-quiz-q">Which cell part makes most of its usable energy?</div>
-                  <div class="hn-quiz-pills">
-                    <span>Nucleus</span>
-                    <span class="hn-pill-active cta">Mitochondrion</span>
-                    <span>Ribosome</span>
-                  </div>
-                </div>
-              </div>
-              <div class="np p2">
-                <div class="hn-note-h">Organic chemistry</div>
-                <p class="hn-note-p">Functional groups decide how a molecule reacts. A hydroxyl group (–OH) makes an alcohol, while a carbonyl (C=O) sits at the heart of ketones and aldehydes.</p>
-                <div class="hn-quiz-box">
-                  <div class="hn-quiz-tag">SAMPLE · QUIZ ME</div>
-                  <div class="hn-quiz-q">Which group defines an alcohol?</div>
-                  <div class="hn-quiz-pills">
-                    <span>Carbonyl</span>
-                    <span class="hn-pill-active cta">Hydroxyl</span>
-                    <span>Amine</span>
-                  </div>
-                </div>
-              </div>
-              <div class="np p3">
-                <div class="hn-note-h">World history</div>
-                <p class="hn-note-p">The printing press arrived in Europe around 1450. It made books far cheaper and helped ideas spread faster than ever before.</p>
-                <div class="hn-quiz-box">
-                  <div class="hn-quiz-tag">SAMPLE · QUIZ ME</div>
-                  <div class="hn-quiz-q">Who introduced movable-type printing in Europe?</div>
-                  <div class="hn-quiz-pills">
-                    <span>Columbus</span>
-                    <span>Newton</span>
-                    <span class="hn-pill-active cta">Gutenberg</span>
-                  </div>
-                </div>
-              </div>
-              <div class="np p4">
-                <div class="hn-note-h">Calculus II</div>
-                <p class="hn-note-p">Integration by parts reverses the product rule. Choose u so that its derivative becomes simpler, then integrate what remains.</p>
-                <div class="hn-quiz-box">
-                  <div class="hn-quiz-tag">SAMPLE · QUIZ ME</div>
-                  <div class="hn-quiz-q">Which rule does integration by parts reverse?</div>
-                  <div class="hn-quiz-pills">
-                    <span>Chain rule</span>
-                    <span class="hn-pill-active cta">Product rule</span>
-                    <span>Quotient rule</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="prog" aria-hidden="true"></div>
+        <div class="landing-demo-links">
+          <a id="landing-demo-youtube-channel" class="hn-link-btn" target="_blank" rel="noopener" hidden>YouTube channel</a>
+          <a id="landing-demo-youtube-link" class="hn-link-btn" target="_blank" rel="noopener" hidden>Watch on YouTube</a>
         </div>
       </section>
 
@@ -521,6 +470,7 @@
 
         <section class="privacy-section" aria-labelledby="privacy-services-title">
           <h2 id="privacy-services-title">Third-party services</h2>
+          <p>If a YouTube demo is available, its embedded player connects to YouTube when you choose to play it. The channel and video links open YouTube directly.</p>
           <div class="privacy-card">
             <ul class="privacy-service-list">
               <li>
@@ -643,7 +593,7 @@
     <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
 
     <div id="workspace-view" class="app-shell" hidden>
-      <aside id="sidebar" class="sidebar glass-panel" aria-label="Study chats and device menu">
+      <aside id="sidebar" class="sidebar glass-panel" aria-label="Study notes and device menu">
         <div class="sidebar-header">
           <button id="sidebar-home-btn" type="button" class="sidebar-brand" aria-label="Return to home">
             <img src="./icon.svg" alt="" width="20" height="20" />
@@ -670,7 +620,7 @@
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M10 3v14M3 10h14" stroke-linecap="round" />
             </svg>
-            <span>New chat</span>
+            <span>New note</span>
           </button>
           <button id="study-loop-btn" type="button" class="sidebar-nav-row">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
@@ -678,27 +628,27 @@
               <path d="M10 6v4l2.5 1.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span>Study Loop</span>
-            <span id="study-loop-count" class="study-loop-count">Start</span>
+            <span id="study-loop-count" class="study-loop-count">No reviews yet</span>
           </button>
         </nav>
 
         <div class="sidebar-chats-group">
-          <div class="sidebar-section-label">Chats</div>
+          <div class="sidebar-section-label">Notes</div>
           <div class="chat-search-wrap">
             <svg class="chat-search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <circle cx="9" cy="9" r="5.5" />
               <path d="M13.5 13.5L17 17" stroke-linecap="round" />
             </svg>
-            <label for="chat-search-input" class="sr-only">Search chats</label>
+            <label for="chat-search-input" class="sr-only">Search notes</label>
             <input
               id="chat-search-input"
               type="search"
               class="chat-search-input"
-              placeholder="Search chats…"
+              placeholder="Search notes…"
               autocomplete="off"
             />
           </div>
-          <ul id="note-list" class="note-list" role="listbox" aria-label="Saved chats"></ul>
+          <ul id="note-list" class="note-list" role="listbox" aria-label="Saved notes"></ul>
         </div>
 
         <section
@@ -708,7 +658,7 @@
           <div class="stats-header">
             <h2 class="stats-title">On-device</h2>
             <div class="sidebar-stats-highlight">
-              <strong id="sidebar-ondevice-pct">0%</strong>
+              <strong id="sidebar-ondevice-pct">No runs yet</strong>
             </div>
             <button id="sidebar-stats-btn" type="button" class="stats-hint">Details</button>
           </div>
@@ -766,7 +716,7 @@
             </svg>
           </button>
           <div class="title-wrap">
-            <label for="note-title" class="sr-only">Chat title</label>
+            <label for="note-title" class="sr-only">Note title</label>
             <input
               id="note-title"
               type="text"
@@ -795,8 +745,8 @@
               class="topbar-icon-btn chat-more-btn"
               aria-haspopup="menu"
               aria-expanded="false"
-              aria-label="Chat options"
-              title="Chat options"
+              aria-label="Note options"
+              title="Note options"
             >
               <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                 <circle cx="4.5" cy="10" r="1.5" />
@@ -808,7 +758,7 @@
               id="chat-menu-popover"
               class="chat-menu-popover glass-panel"
               role="menu"
-              aria-label="Chat options"
+              aria-label="Note options"
               hidden
             >
               <button id="chat-rename-btn" type="button" class="popover-item" role="menuitem">
@@ -835,7 +785,7 @@
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <path d="M4.5 6h11M8 6V4.5h4V6M6.5 6l.6 9.5h5.8l.6-9.5" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
-                <span>Delete chat</span>
+                <span>Delete note</span>
               </button>
             </div>
           </div>
@@ -846,6 +796,14 @@
         </div>
 
         <div class="composer-dock">
+          <button id="learning-hub-btn" type="button" class="pill-btn btn-ghost">Study planner &amp; Teach it back</button>
+          <button id="composer-review-btn" type="button" class="pill-btn btn-primary composer-review" hidden></button>
+          <div class="composer-study-actions" role="group" aria-label="Study tasks">
+            <button type="button" class="quick-study-task" data-task="summarize" aria-pressed="false">Summarize</button>
+            <button type="button" class="quick-study-task" data-task="quiz" aria-pressed="false">Quiz me</button>
+            <button type="button" class="quick-study-task" data-task="todos" aria-pressed="false">Extract to-dos</button>
+            <button id="try-sample-note" type="button">Try a sample note</button>
+          </div>
           <div id="task-popover" class="task-popover glass-panel" role="menu" aria-label="AI actions" hidden>
             <div class="popover-section-label">On-Device Preferred</div>
             <button type="button" class="action-btn popover-item active" data-task="auto" role="menuitemradio" aria-label="Auto (Smart)" title="Auto (Smart)" aria-checked="true">
@@ -948,7 +906,7 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z" />
                   </svg>
-                  <span id="selected-task-chip" class="sr-only">Auto</span>
+                  <span id="selected-task-chip">Auto</span>
                 </button>
                 <input id="attach-file-input" type="file" accept="image/*,.txt,.md,text/plain,text/markdown" hidden />
                 <input id="camera-capture-input" type="file" accept="image/*" capture="environment" hidden />
@@ -964,6 +922,7 @@
                   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <path d="M10 4v12M4 10h12" stroke-linecap="round" />
                   </svg>
+                  <span>Add</span>
                 </button>
                 <div id="add-popover" class="task-popover add-popover glass-panel" role="menu" aria-label="Add to note" hidden>
                   <button id="attach-file-btn" type="button" class="popover-item add-menu-item" role="menuitem" aria-label="Attach a file or photo" title="Attach a file or photo">
@@ -1052,7 +1011,10 @@
             </div>
             <p id="voice-note-status" class="voice-note-status" role="status" aria-live="polite" hidden></p>
           </section>
-          <p class="composer-hint">Enter to send, Shift+Enter for new line</p>
+          <div class="composer-status-row">
+            <button id="composer-nano-status" class="nano-status" type="button" aria-live="polite">Checking offline AI…</button>
+            <p class="composer-hint">Enter to send, Shift+Enter for new line</p>
+          </div>
         </div>
       </main>
 
@@ -1440,7 +1402,7 @@
       </p>
       <div id="nano-dl-progress-wrap" class="nano-dl-progress-wrap" hidden>
         <div class="stat-label">
-          <span id="nano-dl-status-text">Downloading Gemini Nano…</span>
+          <span id="nano-dl-status-text">Chrome prepares Gemini Nano before progress appears.</span>
           <span id="nano-dl-pct" class="mono">0%</span>
         </div>
         <div class="stat-track">

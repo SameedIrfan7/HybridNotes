@@ -139,7 +139,7 @@ test("AI replies are plain column text and user prompts use a neutral surface", 
     });
   });
   await page.reload();
-  await page.locator("#nav-workspace-btn").click();
+  await expect(page.locator(".workspace")).toBeVisible();
 
   const styles = await page.evaluate(() => {
     const user = document.querySelector(".chat-msg-user");

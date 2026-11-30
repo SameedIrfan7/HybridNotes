@@ -1,3 +1,5 @@
+import { readEvidence, groundingInstruction } from "./evidence.js";
+import { reviewCloudRequest } from "./cloud-review.js";
 import { initializeApp } from "firebase/app";
 import {
   initializeAppCheck,
@@ -334,6 +336,9 @@ async function createMultimodalNanoSession(initialPrompts) {
   });
 }
 
+let idleTextSession = null;
+let sessionGeneration = 0;
+
 async function runNativeOnDevice(
   prompt,
   image,
@@ -342,47 +347,40 @@ async function runNativeOnDevice(
   onDownloadProgress,
   onStatus,
   onStream,
-  structuredOutput = null
+  structuredOutput = null,
+  noteId = null
 ) {
   if (typeof LanguageModel === "undefined" || !LanguageModel.create) {
     throw new Error("Chrome LanguageModel API is unavailable.");
   }
   onStatus?.("Thinking on-device… preparing Gemini Nano.");
-  let tempSession = null;
-  const baseSession = await withTimeout(
-    initOnDeviceModel(onDownloadProgress),
-    45_000,
-    "On-device model timed out while loading."
-  );
-  if (!baseSession) {
-    throw new Error("Chrome LanguageModel session unavailable.");
+  const owner = noteId || Symbol("isolated request");
+  let session = idleTextSession?.owner === owner && !image ? idleTextSession.session : null;
+  const fresh = !session;
+  if (idleTextSession && idleTextSession.session !== session) idleTextSession.session.destroy?.();
+  idleTextSession = null;
+  const generation = ++sessionGeneration;
+  if (!session && !image && cachedNanoSession) {
+    session = cachedNanoSession;
+    cachedNanoSession = null;
+    deviceInitPromise = null;
   }
-  const initialPrompts = trimHistoryToInputQuota(
-    history,
-    prompt,
-    baseSession.inputQuota,
-    ASSISTANT_SYSTEM_PROMPT
-  );
-  const session = await withTimeout(
-    (image
-      ? createMultimodalNanoSession(initialPrompts)
-      : LanguageModel.create({
-          ...NANO_MODEL_OPTS,
-          systemPrompt: ASSISTANT_SYSTEM_PROMPT,
-          initialPrompts,
-        })
-    ).then((createdSession) => {
-      tempSession = createdSession;
-      return createdSession;
-    }),
-    45_000,
-    "On-device model timed out while loading."
-  );
-
+  if (!session) {
+    const creation = image ? createMultimodalNanoSession([]) : LanguageModel.create(NANO_MODEL_OPTS);
+    let expired = false;
+    try {
+      session = await withTimeout(creation.then((value) => {
+        if (expired) value.destroy?.();
+        return value;
+      }), 45000, "Nano session creation timed out.");
+    } catch (error) { expired = true; throw error; }
+  }
+  const context = fresh ? trimHistoryToInputQuota(history, prompt, session.inputQuota) : [];
+  const text = context.length ? JSON.stringify(context) + "\n\n" + prompt : prompt;
   const nanoInput = image?.blob
-    ? [{ role: "user", content: [{ type: "text", value: prompt }, { type: "image", value: image.blob }] }]
-    : prompt;
-
+    ? [{ role: "user", content: [{ type: "text", value: text }, { type: "image", value: image.blob }] }]
+    : text;
+  let succeeded = false;
   try {
     onStatus?.("Thinking on-device… generating a response.");
     const promptOptions = { signal };
@@ -435,7 +433,9 @@ async function runNativeOnDevice(
         })();
       });
 
-      return await raceWithAbort(streamWithIdleWatchdog, signal);
+      const output = await raceWithAbort(streamWithIdleWatchdog, signal);
+      succeeded = true;
+      return output;
     }
 
     const text = await withTimeout(
@@ -443,30 +443,16 @@ async function runNativeOnDevice(
       90_000,
       "On-device generation timed out."
     );
+    succeeded = true;
     return text;
-  } catch (err) {
-    if (err?.name !== "AbortError" && !tempSession) {
-      try {
-        session.destroy?.();
-      } catch {
-        // Ignore cleanup errors.
-      }
-      cachedNanoSession = null;
-      deviceInitPromise = null;
-    }
-    throw err;
   } finally {
-    if (tempSession) {
-      try {
-        tempSession.destroy?.();
-      } catch {
-        // Ignore cleanup errors.
-      }
-    }
+    if (succeeded && noteId && !image && generation === sessionGeneration) idleTextSession = { owner, session };
+    else session.destroy?.();
   }
 }
 
 export async function runAI({
+  noteId = null,
   prompt,
   history = [],
   image = null,
@@ -498,7 +484,8 @@ export async function runAI({
           onDownloadProgress,
           onStatus,
           onStream,
-          structuredOutput
+          structuredOutput,
+          noteId
         );
         return {
           text,
@@ -590,13 +577,23 @@ export async function runAI({
       ...sanitizedHistory,
       { role: "user", parts: currentParts },
     ];
+    onStatus?.("Waiting for cloud review…");
+    const reviewStart = performance.now();
+    await reviewCloudRequest(contents, signal);
+    const reviewMs = performance.now() - reviewStart;
+    if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
+    if (idleTextSession?.owner === noteId) {
+      idleTextSession.session.destroy?.();
+      idleTextSession = null;
+    }
+    onStatus?.("Generating a response with Cloud Flash-Lite…");
     const result = await withTimeout(
       raceWithAbort(effectiveCloudModel.generateContent({ contents }), signal),
       30_000,
       "Cloud request timed out. Please check your connection and try again."
     );
     const response = result.response;
-    const ms = Math.round(performance.now() - start);
+    const ms = Math.round(performance.now() - start - reviewMs);
 
     const source = response.inferenceSource === "ON_DEVICE" ? "on-device" : "cloud";
     return {
@@ -627,6 +624,7 @@ export async function runChunkedOnDevice({ text, task, history = [], onProgress,
 
   const start = performance.now();
   const partials = [];
+  const evidence = [];
   for (let i = 0; i < chunks.length; i += 1) {
     if (signal?.aborted) {
       throw new DOMException("Aborted", "AbortError");
@@ -638,12 +636,18 @@ export async function runChunkedOnDevice({ text, task, history = [], onProgress,
       task === "todos"
         ? `Extract key study to-dos from this excerpt as concise bullets:\n\n${chunks[i]}`
         : `Summarize the key points from this excerpt in 2-3 concise bullets:\n\n${chunks[i]}`;
-    const res = await runAI({ prompt, history, mode: "ONLY_ON_DEVICE", signal });
-    partials.push(res.text.trim());
+    const res = await runAI({
+      prompt: task === "summarize" ? prompt + groundingInstruction : prompt,
+      history, mode: "ONLY_ON_DEVICE", signal,
+    });
+    const part = task === "summarize" ? readEvidence(res.text, [chunks[i]]) : { text: res.text, evidence: [] };
+    partials.push(part.text.trim());
+    evidence.push(...part.evidence);
   }
 
   return {
     text: partials.join("\n\n"),
+    evidence,
     source: "on-device",
     ms: Math.round(performance.now() - start),
     chunks: chunks.length,
