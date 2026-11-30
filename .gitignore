@@ -39,3 +39,7 @@ test-results/
 /demo-video/
 /my-video/
 /scripts/record_screen.py
+
+# Local development skills
+/.agents/skills/
+/skills-lock.json
