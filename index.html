@@ -739,6 +739,7 @@
           </div>
 
           <div class="topbar-controls chat-more-wrap">
+            <button id="chat-home-btn" type="button" class="pill-btn btn-ghost" aria-label="Go to home">Home</button>
             <button
               id="chat-menu-btn"
               type="button"
@@ -796,9 +797,9 @@
         </div>
 
         <div class="composer-dock">
-          <button id="learning-hub-btn" type="button" class="pill-btn btn-ghost">Study planner &amp; Teach it back</button>
           <button id="composer-review-btn" type="button" class="pill-btn btn-primary composer-review" hidden></button>
           <div class="composer-study-actions" role="group" aria-label="Study tasks">
+            <button id="learning-hub-btn" type="button" class="pill-btn btn-ghost" aria-label="Study planner and Teach it back">Study planner</button>
             <button type="button" class="quick-study-task" data-task="summarize" aria-pressed="false">Summarize</button>
             <button type="button" class="quick-study-task" data-task="quiz" aria-pressed="false">Quiz me</button>
             <button type="button" class="quick-study-task" data-task="todos" aria-pressed="false">Extract to-dos</button>
@@ -1449,13 +1450,22 @@
     </dialog>
 
     <article id="hn-print-area" class="hn-print-area" hidden></article>
+    <dialog id="image-action-dialog" class="demo-modal glass-panel" aria-labelledby="image-action-title">
+      <div class="demo-header"><h2 id="image-action-title" class="demo-title">Use this photo</h2><button id="image-action-cancel" type="button" class="pill-btn btn-ghost">Cancel</button></div>
+      <p class="demo-desc">Ask AI about the whole photo, or extract its text into your note.</p>
+      <div class="demo-footer">
+        <button id="image-action-extract" type="button" class="pill-btn btn-ghost">Extract text</button>
+        <button id="image-action-send" type="button" class="pill-btn btn-primary">Send photo to AI</button>
+      </div>
+      <p class="demo-desc">The photo is attached so you can add a question before sending. Cloud requests still ask for approval.</p>
+    </dialog>
     <dialog id="ocr-preview-modal" class="demo-modal glass-panel" aria-labelledby="ocr-preview-title">
       <div class="demo-header">
-        <span class="badge badge-on-device">Local OCR</span>
+        <span class="badge badge-on-device">Read image text</span>
         <button id="ocr-preview-close" type="button" class="pill-btn btn-ghost">Cancel</button>
       </div>
       <h2 id="ocr-preview-title" class="demo-title">Review extracted text</h2>
-      <p class="demo-desc">OCR is local and best for printed text. Handwriting may be inaccurate. Confirm before inserting it into your note.</p>
+      <p class="demo-desc">We try reading on your device first, then AI if needed. Cloud requests ask for your approval. Check the text before inserting; only the text is added to your note.</p>
       <div class="ocr-field-stack">
         <label for="ocr-language" class="profile-field">
           <span>Language</span>

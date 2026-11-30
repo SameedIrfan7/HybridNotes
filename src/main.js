@@ -447,7 +447,7 @@ function syncViewLayout() {
 }
 
 function showView(view, scrollTargetId = null) {
-  sessionStorage.setItem(VIEW_KEY, view === "settings" ? "workspace" : view);
+  localStorage.setItem(VIEW_KEY, view === "settings" ? "workspace" : view);
   const isHome = view === "home";
   if (!isHome) {
     landingDemoVideo.pause();
@@ -2381,6 +2381,7 @@ async function handleRun() {
 navHomeBtn.addEventListener("click", () => showView("home"));
 brandHomeBtn?.addEventListener("click", () => showView("home"));
 sidebarHomeBtn?.addEventListener("click", () => showView("home"));
+document.getElementById("chat-home-btn")?.addEventListener("click", () => showView("home"));
 navFeaturesBtn?.addEventListener("click", () => showView("home", "features"));
 navPrivacyBtn?.addEventListener("click", () => showView("privacy"));
 navOssBtn?.addEventListener("click", () => showView("home", "oss"));
@@ -3217,7 +3218,7 @@ document.getElementById("hero-demo-btn").addEventListener("click", () => {
   playLandingDemo();
 });
 
-const savedView = sessionStorage.getItem(VIEW_KEY);
+const savedView = localStorage.getItem(VIEW_KEY) || sessionStorage.getItem(VIEW_KEY);
 showView(savedView === "workspace" || savedView === "privacy" ? savedView : "home");
 updateOfflineBanner();
 updateSelectedChip();
@@ -3312,11 +3313,12 @@ async function fileToThumbnailDataUrl(file, maxSide = 1280) {
   }
 }
 
-// Shows the image as a clickable thumbnail in the composer and the chat.
-// It is display-only: the image itself is never sent to any AI model.
-async function attachImageForDisplay(file) {
+// Attach the image for visual questions, without running OCR.
+async function attachImageForAI(file) {
   const dataUrl = await fileToThumbnailDataUrl(file);
-  pendingAttachment = { name: file.name || "image", dataUrl, displayOnly: true };
+  pendingAttachment = { name: file.name || "image", dataUrl, displayOnly: false,
+    blob: dataUrlToBlob(dataUrl), base64: dataUrl.split(",")[1],
+    mimeType: dataUrl.match(/^data:([^;]+)/)?.[1] || "image/jpeg" };
   if (attachmentThumbEl) attachmentThumbEl.src = dataUrl;
   if (attachmentNameEl) attachmentNameEl.textContent = pendingAttachment.name;
   if (attachmentPreviewEl) attachmentPreviewEl.hidden = false;
@@ -3324,6 +3326,7 @@ async function attachImageForDisplay(file) {
   syncComposerSendButton();
 }
 
+let ocrRequestId = 0;
 let ocrAbortController = null;
 let ocrStatusEl = null;
 let ocrAiBtn = null;
@@ -3398,13 +3401,15 @@ async function runOcrAiFallback() {
   if (!file || ocrAbortController) return;
   const mustStayLocal = isAppOffline() || Boolean(getActiveNote()?.isPrivate);
   ocrAbortController = new AbortController();
-  const { signal } = ocrAbortController;
+  const controller = ocrAbortController;
+  const { signal } = controller;
   if (ocrAiBtn) ocrAiBtn.disabled = true;
   setOcrStatus(
     mustStayLocal ? "Reading the image with Gemini Nano on your device…" : "Reading the image with AI…"
   );
   try {
     const dataUrl = await fileToThumbnailDataUrl(file, 1600);
+    if (signal.aborted) return;
     const image = {
       name: file.name || "image",
       blob: dataUrlToBlob(dataUrl),
@@ -3419,6 +3424,7 @@ async function runOcrAiFallback() {
       signal,
       onStatus: (message) => setOcrStatus(message),
     });
+    if (signal.aborted) return;
     const text = String(res.text || "").trim();
     recordStat(res.source, res.ms, new Blob([text]).size, 0, {
       task: "Read image text",
@@ -3438,12 +3444,38 @@ async function runOcrAiFallback() {
       setOcrStatus(error?.message || "The AI could not read this image.");
     }
   } finally {
-    ocrAbortController = null;
-    if (ocrAiBtn) ocrAiBtn.disabled = false;
+    if (ocrAbortController === controller) {
+      ocrAbortController = null;
+      if (ocrAiBtn) ocrAiBtn.disabled = false;
+    }
   }
 }
 
-async function handleIncomingFile(file) {
+let imageChoiceFile = null;
+const imageActionDialog = document.getElementById("image-action-dialog");
+imageActionDialog.addEventListener("close", () => {
+  imageChoiceFile = null;
+  if (attachFileInput) attachFileInput.value = "";
+});
+document.getElementById("image-action-cancel").addEventListener("click", () => imageActionDialog.close());
+document.getElementById("image-action-extract").addEventListener("click", () => {
+  const file = imageChoiceFile;
+  imageActionDialog.close();
+  void handleIncomingFile(file, "extract");
+});
+document.getElementById("image-action-send").addEventListener("click", async () => {
+  const file = imageChoiceFile;
+  if (!file) return;
+  const button = document.getElementById("image-action-send");
+  button.disabled = true;
+  try {
+    await attachImageForAI(file);
+    imageActionDialog.close();
+    contentInput.focus();
+  } finally { button.disabled = false; }
+});
+
+async function handleIncomingFile(file, imageAction = null) {
   if (!file) return;
   const isText =
     file.type.startsWith("text/") || /\.(txt|md|markdown|csv)$/i.test(file.name || "");
@@ -3462,7 +3494,13 @@ async function handleIncomingFile(file) {
     return;
   }
 
+  if (file.type.startsWith("image/") && !imageAction) {
+    imageChoiceFile = file;
+    imageActionDialog.showModal();
+    return;
+  }
   if (file.type.startsWith("image/")) {
+    const requestId = ++ocrRequestId;
     pendingOcrFile = file;
     ocrAbortController?.abort();
     ocrAbortController = null;
@@ -3484,9 +3522,10 @@ async function handleIncomingFile(file) {
       const result = await extractText(file, {
         lang: "eng",
         onProgress: (progress) => {
-          if (ocrProgress) ocrProgress.value = progress;
+          if (requestId === ocrRequestId && ocrProgress) ocrProgress.value = progress;
         },
       });
+      if (requestId !== ocrRequestId) return;
       if ((result.text || "").trim()) {
         if (ocrText) ocrText.value = result.text;
         if (ocrConfirm) ocrConfirm.disabled = false;
@@ -3500,12 +3539,18 @@ async function handleIncomingFile(file) {
       }
     } catch (error) {
       console.warn("[HybridNotes] Local OCR failed:", error);
-      failure = error?.message || "Local OCR could not run.";
+      failure = "Local text reading is unavailable.";
     } finally {
-      if (ocrText) ocrText.disabled = false;
-      if (ocrProgress) ocrProgress.hidden = true;
+      if (requestId === ocrRequestId) {
+        if (ocrText) ocrText.disabled = false;
+        if (ocrProgress) ocrProgress.hidden = true;
+      }
     }
-    if (failure) showOcrFallback(failure);
+    if (requestId !== ocrRequestId) return;
+    if (failure) {
+      showOcrFallback(failure);
+      if (!ocrAiBtn.hidden) await runOcrAiFallback();
+    }
   }
 }
 
@@ -3529,6 +3574,9 @@ cameraCaptureInput?.addEventListener("change", (e) => {
 attachmentRemoveBtn?.addEventListener("click", clearPendingAttachment);
 ocrClose?.addEventListener("click", () => ocrModal?.close());
 ocrModal?.addEventListener("close", () => {
+  ++ocrRequestId;
+  pendingOcrFile = null;
+  if (attachFileInput) attachFileInput.value = "";
   ocrAbortController?.abort();
   ocrAbortController = null;
 });
@@ -3540,15 +3588,8 @@ ocrConfirm?.addEventListener("click", async () => {
   if (!extracted) return;
   appendToDraft(extracted);
   ocrModal?.close();
-  if (pendingOcrFile) {
-    const imageFile = pendingOcrFile;
-    pendingOcrFile = null;
-    try {
-      await attachImageForDisplay(imageFile);
-    } catch (error) {
-      console.warn("Could not show the image thumbnail:", error);
-    }
-  }
+  pendingOcrFile = null;
+  clearPendingAttachment();
 });
 
 let speechRecognition = null;

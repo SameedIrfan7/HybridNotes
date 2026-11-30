@@ -1,4 +1,6 @@
-const OCR_BASE = "/ocr";
+const OCR_BASE = typeof document !== "undefined"
+  ? new URL("./ocr", document.baseURI).href.replace(/\/$/, "")
+  : "/ocr";
 
 // Checks that the self-hosted OCR files are really being served. A missing file on a
 // single-page-app server comes back as the HTML home page, which breaks OCR with a confusing error.

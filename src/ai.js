@@ -1,3 +1,4 @@
+import { CLOUD_LIMITS, reserveBrowserCloudRequest } from "./cloud-limits.js";
 import { readEvidence, groundingInstruction } from "./evidence.js";
 import { reviewCloudRequest } from "./cloud-review.js";
 import { initializeApp } from "firebase/app";
@@ -103,18 +104,18 @@ const models = ai
   ? {
       PREFER_ON_DEVICE: getGenerativeModel(ai, {
         mode: InferenceMode.PREFER_ON_DEVICE,
-        inCloudParams: { model: CLOUD_MODEL },
+        inCloudParams: { model: CLOUD_MODEL, generationConfig: { maxOutputTokens: CLOUD_LIMITS.maxOutputTokens } },
       }),
       ONLY_IN_CLOUD: getGenerativeModel(ai, {
         mode: InferenceMode.ONLY_IN_CLOUD,
-        inCloudParams: { model: CLOUD_MODEL },
+        inCloudParams: { model: CLOUD_MODEL, generationConfig: { maxOutputTokens: CLOUD_LIMITS.maxOutputTokens } },
       }),
       ONLY_ON_DEVICE: getGenerativeModel(ai, {
         mode: InferenceMode.ONLY_ON_DEVICE,
       }),
       PREFER_IN_CLOUD: getGenerativeModel(ai, {
         mode: InferenceMode.PREFER_IN_CLOUD,
-        inCloudParams: { model: CLOUD_MODEL },
+        inCloudParams: { model: CLOUD_MODEL, generationConfig: { maxOutputTokens: CLOUD_LIMITS.maxOutputTokens } },
       }),
     }
   : {};
@@ -275,6 +276,7 @@ function raceWithAbort(promise, signal) {
  * @returns {string}
  */
 export function formatAIError(err, mode) {
+  if (err?.name === "CloudUsageLimitError") return err.message;
   console.error("[HybridNotes] AI request failed:", err);
 
   if (err?.name === "AbortError") {
@@ -536,6 +538,7 @@ export async function runAI({
           inCloudParams: {
             model: CLOUD_MODEL,
             generationConfig: {
+              maxOutputTokens: CLOUD_LIMITS.maxOutputTokens,
               responseMimeType: "application/json",
               responseSchema: structuredOutput,
             },
@@ -586,6 +589,7 @@ export async function runAI({
       idleTextSession.session.destroy?.();
       idleTextSession = null;
     }
+    await reserveBrowserCloudRequest(contents.reduce((n, item) => n + item.parts.reduce((sum, part) => sum + (part.text?.length || 0), 0), 0));
     onStatus?.("Generating a response with Cloud Flash-Lite…");
     const result = await withTimeout(
       raceWithAbort(effectiveCloudModel.generateContent({ contents }), signal),

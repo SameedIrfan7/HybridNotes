@@ -8442,3 +8442,17 @@ body.workspace-active :is(.quiz-feedback.correct, #composer-nano-status.is-ready
 .confidence-picker legend { font-size: 0.8rem; margin-bottom: 0.4rem; }
 .confidence-picker button[aria-pressed="true"] { background: var(--study-blue-fill); border-color: var(--study-blue-border); }
 #learning-hub-btn { margin-bottom: 0.5rem; }
+
+/* Keep the conversation, rather than composer chrome, prominent on phones. */
+@media (max-width: 640px) {
+  body.workspace-active .composer-dock { padding-inline: 10px; }
+  .composer-study-actions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 6px; }
+  .composer-study-actions button { flex: 0 0 auto; min-height: 44px; white-space: nowrap; }
+  body.workspace-active #editor-wrap { padding: 10px 12px; gap: 4px; }
+  body.workspace-active #note-content { min-height: 44px; max-height: 116px; font-size: 16px; }
+  body.workspace-active .composer-status-row { min-height: 24px; }
+  body.workspace-active .composer-footer { min-height: 44px; }
+  body.workspace-active .title-wrap { min-width: 0; flex: 1; }
+  body.workspace-active #note-title { text-overflow: ellipsis; font-size: 15px; }
+  #chat-home-btn { min-height: 44px; padding-inline: 10px; font-size: 12px; }
+}
