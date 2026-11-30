@@ -36,27 +36,17 @@ The landing page plays the bundled product demo by default. Set `VITE_DEMO_YOUTU
 
 ## Nano response benchmark
 
-The cold measurement includes creating a fresh text session and obtaining its first complete response. The warm measurement repeats the prompt in that session. Both exclude model download. The test profile below reported `unavailable` before generation.
+Measured on 30 November 2026 in a regular Windows Chrome profile with Gemini Nano installed. HybridNotes generated ten complete responses locally to the same prompt: “In one short sentence, explain why cells need ATP.”
 
-| Device | Chrome | Completed pairs | Median cold | Median warm |
+| Device | Google Chrome | Paired trials | Median fresh session | Median reused session |
 | --- | --- | ---: | ---: | ---: |
-| Windows, Intel Core i5-1245U | 158.0.8127.38, clean headless profile | 0 | Unavailable | Unavailable |
+| Intel Core i5-1245U | 158.0.8127.38 | 5 | 7.978 s | 6.094 s |
 
-To collect five measured pairs, open the local Vite development app on a Nano-ready Chrome profile and run the following in DevTools. Each pair starts with a new note ID. Record the CPU, Chrome version and medians alongside the sample count. A cold session here can still use a model already resident in memory.
+Fresh-session times in trial order (seconds): 18.377, 5.466, 5.912, 7.978, 9.565. Corresponding reused-session times: 5.631, 6.230, 6.359, 5.987, 6.094. The first request took the longest. Reuse was faster in three of the five pairs.
 
-```js
-const { runAI } = await import("/src/ai.js");
-const samples = [];
-for (let i = 0; i < 5; i++) {
-  const request = { noteId: crypto.randomUUID(), mode: "ONLY_ON_DEVICE",
-    prompt: "In one short sentence, explain why cells need ATP." };
-  const cold = await runAI(request);
-  const warm = await runAI(request);
-  samples.push({ cold: cold.ms, warm: warm.ms });
-}
-const median = key => samples.map(row => row[key]).sort((a, b) => a - b)[2];
-console.table({ pairs: samples.length, coldMs: median("cold"), warmMs: median("warm") });
-```
+Each pair starts a new note and repeats the prompt in the same note. Timing covers the availability check through the completed response. The model may remain in memory between pairs. Model download is excluded. These numbers describe this short prompt on one device.
+
+To reproduce, run `node scripts/benchmark-nano.mjs` from the repository root and open the printed local URL in a Nano-ready Chrome profile. The benchmark uses the app’s on-device-only route and saves the samples to `nano-benchmark.local`.
 
 On pushes and pull requests, CI builds the production app, runs every Node unit suite including learning and chat synchronization, and runs the Chromium browser tests.
 
