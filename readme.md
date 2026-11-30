@@ -1,6 +1,6 @@
 # HybridNotes
 
-Turn a lecture note into questions, inspect the passage behind an answer, and practise the concepts you missed. Notes and study progress stay in the browser. On supported Chrome profiles, Gemini Nano can generate text locally after setup. Cloud generation uses Firebase AI Logic with Gemini 3.5 Flash-Lite and asks for approval before sending.
+Turn a lecture note into questions, inspect the passage behind an answer, and practise the concepts you missed. Notes and study progress stay in the browser. On supported Chrome profiles, Gemini Nano can generate text locally after setup. Cloud generation uses Firebase AI Logic with Gemini 3.5 Flash-Lite and sends directly when you submit, without a repeated review popup.
 
 Regular answers, summaries and deep analyses can include expandable citations. HybridNotes displays a citation only when the quoted passage occurs in the supplied note or included user history and the claim appears in the answer. Exact matching checks the quotation. Students can open the passage to judge whether it supports the claim.
 
@@ -18,7 +18,7 @@ The landing page plays the bundled product demo by default. Set `VITE_DEMO_YOUTU
 - **Private and offline locks**: Private mode and the offline toggle prevent any cloud requests. Cloud-only tasks such as Deep Analyze and Translate are refused in those modes.
 - **Identifier masking**: Locally masks email addresses, recognizable phone numbers, and numeric sequences of six or more digits before any cloud request (including conversation history). The result displays a per-response masking summary.
 - **Long-note local processing**: Long Private or offline summaries and to-do extractions are split into 1,200-character chunks and processed via Map-Reduce one chunk at a time on-device.
-- **Image OCR & Camera capture**: Uses Tesseract.js to extract printed text locally from uploaded images or live camera captures with an editable confirmation preview; OCR runs locally. When an original image is included in a cloud request, its pixels are shown in the confirmation dialog and sent as-is after approval.
+- **Image OCR & Camera capture**: Uses Tesseract.js to extract printed text locally from uploaded images or live camera captures with an editable confirmation preview; OCR runs locally. When an original image is included in a cloud request, its pixels are sent as-is; a notice explains this before sending.
 - **Voice notes**: Transcribes speech directly into the current draft using browser speech recognition (note: browser speech recognition may rely on an online service provided by your browser vendor).
 - **Interactive Quiz Me & Structured Parsing**: Validates and parses structured multiple-choice questions (with legacy fallback parsing), provides A–D answer controls, immediate grading, explanations, and stores quiz scores in local statistics.
 - **Evidence-linked quizzes**: New quiz questions retain an exact supporting passage from the submitted notes, with a “View in my notes” evidence panel on the question and its review card.
@@ -140,7 +140,7 @@ flowchart TD
 | Mode | Behavior |
 | --- | --- |
 | `ONLY_ON_DEVICE` | Uses Nano only. Enforced in Private/offline mode or when Nano is manually selected. Fails gracefully if Nano is unavailable. |
-| `PREFER_ON_DEVICE` | Uses Nano for short supported tasks, with a user-approved, identifier-masked cloud fallback if Nano is unavailable or generation fails. |
+| `PREFER_ON_DEVICE` | Uses Nano for short supported tasks, with a identifier-masked cloud fallback if Nano is unavailable or generation fails. |
 | `PREFER_IN_CLOUD` | Prefers Flash-Lite for longer supported tasks (with identifier masking applied). |
 | `ONLY_IN_CLOUD` | Uses Flash-Lite for Deep Analyze or Translate (blocked in Private or offline modes). |
 

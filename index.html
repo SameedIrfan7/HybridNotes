@@ -1012,6 +1012,7 @@
             </div>
             <p id="voice-note-status" class="voice-note-status" role="status" aria-live="polite" hidden></p>
           </section>
+          <p class="cloud-send-notice">Auto may use cloud AI. Text identifiers are masked; photos are sent as-is. Use Private for local-only AI.</p>
           <div class="composer-status-row">
             <button id="composer-nano-status" class="nano-status" type="button" aria-live="polite">Checking offline AI…</button>
             <p class="composer-hint">Enter to send, Shift+Enter for new line</p>
@@ -1457,7 +1458,7 @@
         <button id="image-action-extract" type="button" class="pill-btn btn-ghost">Extract text</button>
         <button id="image-action-send" type="button" class="pill-btn btn-primary">Send photo to AI</button>
       </div>
-      <p class="demo-desc">The photo is attached so you can add a question before sending. Cloud requests still ask for approval.</p>
+      <p class="demo-desc">The photo is attached so you can add a question before sending. In Auto or Cloud mode, Send may send this photo to Gemini. Details inside photos are not masked.</p>
     </dialog>
     <dialog id="ocr-preview-modal" class="demo-modal glass-panel" aria-labelledby="ocr-preview-title">
       <div class="demo-header">
@@ -1465,7 +1466,7 @@
         <button id="ocr-preview-close" type="button" class="pill-btn btn-ghost">Cancel</button>
       </div>
       <h2 id="ocr-preview-title" class="demo-title">Review extracted text</h2>
-      <p class="demo-desc">We try reading on your device first, then AI if needed. Cloud requests ask for your approval. Check the text before inserting; only the text is added to your note.</p>
+      <p class="demo-desc">We try reading on your device first, then AI if needed. In Auto mode, AI fallback may send the photo to Gemini; details inside photos are not masked. Check the text before inserting; only the text is added to your note.</p>
       <div class="ocr-field-stack">
         <label for="ocr-language" class="profile-field">
           <span>Language</span>

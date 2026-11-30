@@ -1,6 +1,6 @@
 # Cloud usage guardrails
 
-The browser quietly permits 6 cloud attempts per rolling minute and 60 per rolling 24 hours per browser profile. Requests reserve a slot after cloud approval, immediately before sending; failures still count because the provider may have processed them. Cross-tab reservations use Web Locks. Local Gemini Nano is not limited. Cloud input is capped at 24,000 characters and output at 2,048 tokens. See src/cloud-limits.js.
+The browser quietly permits 6 cloud attempts per rolling minute and 60 per rolling 24 hours per browser profile. Requests reserve a slot immediately before sending; failures still count because the provider may have processed them. Cross-tab reservations use Web Locks. Local Gemini Nano is not limited. Cloud input is capped at 24,000 characters and output at 2,048 tokens. See src/cloud-limits.js.
 
 These are courtesy limits, NOT a security boundary: clearing browser data or modifying the client bypasses them. No server quotas were changed by this code update.
 

@@ -8456,3 +8456,5 @@ body.workspace-active :is(.quiz-feedback.correct, #composer-nano-status.is-ready
   body.workspace-active #note-title { text-overflow: ellipsis; font-size: 15px; }
   #chat-home-btn { min-height: 44px; padding-inline: 10px; font-size: 12px; }
 }
+
+.cloud-send-notice { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.4; }

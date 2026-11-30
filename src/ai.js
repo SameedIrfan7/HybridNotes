@@ -1,6 +1,5 @@
 import { CLOUD_LIMITS, reserveBrowserCloudRequest } from "./cloud-limits.js";
 import { readEvidence, groundingInstruction } from "./evidence.js";
-import { reviewCloudRequest } from "./cloud-review.js";
 import { initializeApp } from "firebase/app";
 import {
   initializeAppCheck,
@@ -549,7 +548,7 @@ export async function runAI({
   try {
     onStatus?.("Thinking & compiling response on Cloud Flash-Lite…");
     const clean = sanitizeForCloud(safePrompt);
-    // Cloud approval covers only this request, never earlier conversation turns.
+    // Send only this request, never earlier conversation turns.
     const allSanitizedText = clean;
     const currentParts = [{ text: clean.sanitizedText }];
     if (image?.base64) {
@@ -563,16 +562,13 @@ export async function runAI({
     const contents = [
       { role: "user", parts: currentParts },
     ];
-    onStatus?.("Waiting for cloud review…");
-    const reviewStart = performance.now();
-    await reviewCloudRequest(contents, signal);
-    const reviewMs = performance.now() - reviewStart;
     if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     if (idleTextSession?.owner === noteId) {
       idleTextSession.session.destroy?.();
       idleTextSession = null;
     }
     await reserveBrowserCloudRequest(contents.reduce((n, item) => n + item.parts.reduce((sum, part) => sum + (part.text?.length || 0), 0), 0));
+    if (signal?.aborted) throw new DOMException("Cancelled", "AbortError");
     onStatus?.("Generating a response with Cloud Flash-Lite…");
     const result = await withTimeout(
       raceWithAbort(effectiveCloudModel.generateContent({ contents }), signal),
@@ -580,7 +576,7 @@ export async function runAI({
       "Cloud request timed out. Please check your connection and try again."
     );
     const response = result.response;
-    const ms = Math.round(performance.now() - start - reviewMs);
+    const ms = Math.round(performance.now() - start);
 
     const source = response.inferenceSource === "ON_DEVICE" ? "on-device" : "cloud";
     return {
