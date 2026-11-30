@@ -549,24 +549,8 @@ export async function runAI({
   try {
     onStatus?.("Thinking & compiling response on Cloud Flash-Lite…");
     const clean = sanitizeForCloud(safePrompt);
-    const relevantHistory = history
-      .filter((message) => message && ["user", "assistant"].includes(message.role) && message.text)
-      .slice(-8)
-      .map((message) => {
-        const sanitized = sanitizeForCloud(message.text);
-        return {
-          role: message.role === "assistant" ? "model" : "user",
-          text: sanitized.sanitizedText,
-        };
-      });
-    const allSanitizedText = sanitizeForCloud(
-      [...relevantHistory.map((message) => message.text), safePrompt].join("\n")
-    );
-    const sanitizedHistory = relevantHistory.map((message) => ({
-      role: message.role,
-      parts: [{ text: message.text }],
-    }));
-    while (sanitizedHistory[0]?.role === "model") sanitizedHistory.shift();
+    // Cloud approval covers only this request, never earlier conversation turns.
+    const allSanitizedText = clean;
     const currentParts = [{ text: clean.sanitizedText }];
     if (image?.base64) {
       currentParts.push({
@@ -577,7 +561,6 @@ export async function runAI({
       });
     }
     const contents = [
-      ...sanitizedHistory,
       { role: "user", parts: currentParts },
     ];
     onStatus?.("Waiting for cloud review…");

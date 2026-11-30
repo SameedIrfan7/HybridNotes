@@ -18,7 +18,7 @@ export function reviewCloudRequest(contents, signal) {
     dialog.append(heading);
     for (const [index, message] of contents.entries()) {
       const label = document.createElement("h3");
-      label.textContent = index === contents.length - 1 ? "Outgoing prompt" : "History · " + message.role;
+      label.textContent = index === contents.length - 1 ? "Current request" : "History · " + message.role;
       dialog.append(label);
       for (const part of message.parts) {
         if (typeof part.text === "string") {
@@ -28,11 +28,11 @@ export function reviewCloudRequest(contents, signal) {
           dialog.append(text);
         } else if (part.inlineData) {
           const image = document.createElement("img");
-          image.alt = "Original image being sent without masking";
+          image.alt = "Attached photo";
           image.style.maxWidth = "100%";
           image.src = "data:" + part.inlineData.mimeType + ";base64," + part.inlineData.data;
           const caption = document.createElement("p");
-          caption.textContent = image.alt;
+          caption.textContent = "This photo is sent as-is. Personal details inside it are not masked.";
           dialog.append(caption, image);
         }
       }
